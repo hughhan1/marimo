@@ -1,6 +1,7 @@
 # Copyright 2026 Marimo. All rights reserved.
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -27,6 +28,7 @@ from marimo._server.api.middleware import (
     WebSocketOriginMiddleware,
 )
 from marimo._server.api.router import build_routes
+from marimo._server.api.tools import EditorMCP
 from marimo._server.errors import handle_error
 from marimo._server.host.middleware import HostApiMiddleware
 from marimo._server.lsp import LspServer
@@ -36,7 +38,7 @@ from marimo._utils.http import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
     from starlette.types import Lifespan
 
@@ -130,10 +132,21 @@ def create_starlette_app(
 
     final_middlewares.extend(MIDDLEWARE_REGISTRY.get_all())
 
+    mcp_endpoint = EditorMCP()
+
+    @contextlib.asynccontextmanager
+    async def app_lifespan(starlette_app: Starlette) -> AsyncIterator[None]:
+        async with mcp_endpoint.run():
+            if lifespan is None:
+                yield
+            else:
+                async with lifespan(starlette_app):
+                    yield
+
     app = Starlette(
-        routes=build_routes(base_url=base_url),
+        routes=build_routes(base_url=base_url, mcp_endpoint=mcp_endpoint),
         middleware=final_middlewares,
-        lifespan=lifespan,
+        lifespan=app_lifespan,
         exception_handlers={
             Exception: handle_error,
             HTTPException: handle_error,

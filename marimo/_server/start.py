@@ -353,6 +353,15 @@ def start(
     mcp_enabled = mcp is not None and mode == SessionMode.EDIT
 
     (external_port, external_host) = _resolve_proxy(port, host, proxy)
+    if proxy and "://" in proxy:
+        parsed_proxy = urlparse(proxy)
+        if parsed_proxy.scheme in ("http", "https") and parsed_proxy.netloc:
+            proxy_origin = f"{parsed_proxy.scheme}://{parsed_proxy.netloc}"
+            allow_origins = (
+                (*(allow_origins or ()), proxy_origin)
+                if allow_origins is None or proxy_origin not in allow_origins
+                else allow_origins
+            )
     enable_auth = not AuthToken.is_empty(session_manager.auth_token)
     from marimo._server.main import create_starlette_app
 

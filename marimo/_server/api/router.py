@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from starlette.routing import Route
+
 from marimo._server.api.endpoints.ai import router as ai_router
 from marimo._server.api.endpoints.assets import router as assets_router
 from marimo._server.api.endpoints.cache import router as cache_router
@@ -31,6 +33,7 @@ from marimo._server.api.endpoints.sql import router as sql_router
 from marimo._server.api.endpoints.storage import router as storage_router
 from marimo._server.api.endpoints.terminal import router as terminal_router
 from marimo._server.api.endpoints.ws_endpoint import router as ws_router
+from marimo._server.api.tools import EditorMCP
 from marimo._server.host.api import editor_routes
 from marimo._server.router import APIRouter
 
@@ -39,7 +42,9 @@ if TYPE_CHECKING:
 
 
 # Define the app routes
-def build_routes(base_url: str = "") -> list[BaseRoute]:
+def build_routes(
+    base_url: str = "", *, mcp_endpoint: EditorMCP | None = None
+) -> list[BaseRoute]:
     app_router = APIRouter(prefix=base_url)
     app_router.include_router(
         execution_router, prefix="/api/kernel", name="execution"
@@ -82,6 +87,13 @@ def build_routes(base_url: str = "") -> list[BaseRoute]:
         packages_router, prefix="/api/packages", name="packages"
     )
     app_router.include_router(lsp_router, prefix="/api/lsp", name="lsp")
+    app_router.routes.append(
+        Route(
+            f"{base_url}/api/mcp",
+            mcp_endpoint if mcp_endpoint is not None else EditorMCP(),
+            methods=["POST"],
+        )
+    )
     # Register before the catch-all mount shared by health, ws, and assets.
     app_router.routes.extend(editor_routes(base_url))
     app_router.include_router(health_router, name="health")

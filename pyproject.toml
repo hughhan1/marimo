@@ -54,6 +54,8 @@ dependencies = [
     "msgspec>=0.22.0",
     # for IPC, required for marimo edit --sandbox, marimo run <multiple notebooks>
     "pyzmq>=27.1.0; sys_platform != 'emscripten'",
+    # the editor's JSON API is served as MCP tools
+    "mcp>=2.3.0,<3; sys_platform != 'emscripten'",
 ]
 readme = "README.md"
 license = "Apache-2.0"
