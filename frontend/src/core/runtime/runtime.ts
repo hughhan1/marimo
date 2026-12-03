@@ -211,6 +211,10 @@ export class RuntimeManager {
     return this.formatHttpURL({ path: `/api/ai/${path}` });
   }
 
+  public getMcpURL(): URL {
+    return this.formatHttpURL({ path: "/api/mcp" });
+  }
+
   /**
    * The URL of the health check endpoint.
    */

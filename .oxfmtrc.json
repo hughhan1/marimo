@@ -24,6 +24,7 @@
     "marimo/**",
     ".github/**",
     "**/e2e-tests/**",
+    "**/generated/**",
     "*.yaml",
     "*.toml",
     "*.yml"

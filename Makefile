@@ -130,6 +130,7 @@ fe-typecheck:
 # 🔄 Generate frontend API
 fe-codegen:
 	uv run --isolated --python=3.12 --with-editable . marimo development openapi > packages/openapi/api.yaml
+	uv run --isolated --python=3.12 --with-editable . --with flong==0.0.1.dev8 python -c "from pathlib import Path; import flong, marimo._server.api.router; from marimo._server.api.tools import contract; out = Path('frontend/generated/marimo'); out.mkdir(parents=True, exist_ok=True); [out.joinpath(k).write_text(v, encoding='utf-8') for k, v in flong.generate('typescript', 'marimo', contract()).items()]"
 	pnpm run codegen
 	pnpm format packages/openapi/
 
