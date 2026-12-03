@@ -157,12 +157,18 @@ class _Session:
         self._recv_until(lambda m: m.get("op") == "kernel-ready")
 
     def close(self) -> None:
-        # Close the session on the server via ``restart_session`` —
+        # Close the session on the server via `kernel_restart_session` —
         # marimo otherwise treats a new WS connection with a new
-        # ``session_id`` as a reconnection and keeps the kernel state.
+        # `session_id` as a reconnection and keeps the kernel state.
         # This tears down only our session, not the module-wide server.
+        from tests._server.mcp_client import request_headers, tool_payload
+
         try:
-            self._post("/api/kernel/restart_session", {})
+            self._post(
+                "/api/mcp",
+                tool_payload("kernel_restart_session", {}),
+                headers=request_headers("kernel_restart_session"),
+            )
         except Exception:
             pass
         try:

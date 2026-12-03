@@ -20,6 +20,26 @@ const fixture: { client?: CopilotLanguageServerClient } = vi.hoisted(
   () => ({}),
 );
 
+vi.mock("@/core/network/mcp", async (importOriginal) => {
+  const { API } = await import("@/core/network/api");
+  function mockTools(options?: { signal?: AbortSignal }) {
+    return {
+      ai_inline_completion: async (body: unknown) => ({
+        text: await API.post("/ai/inline_completion", body, options),
+      }),
+    };
+  }
+  return {
+    ...(await importOriginal<typeof import("@/core/network/mcp")>()),
+    callMarimo: async <T>(
+      call: (tools: ReturnType<typeof mockTools>) => Promise<T>,
+      options?: { signal?: AbortSignal },
+    ) => {
+      return call(mockTools(options));
+    },
+  };
+});
+
 vi.mock("../client", () => ({
   COPILOT_FILENAME: "/__marimo_copilot__.py",
   getCopilotClient: () => fixture.client,
