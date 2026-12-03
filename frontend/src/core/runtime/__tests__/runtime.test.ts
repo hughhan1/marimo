@@ -230,6 +230,40 @@ describe("RuntimeManager", () => {
     });
   });
 
+  describe("getMcpURL", () => {
+    it("defaults to <base-url>/api/mcp without query params", () => {
+      const runtime = new RuntimeManager({
+        url: "https://sandbox.example.com/base?access_token=secret",
+      });
+
+      expect(runtime.getMcpURL().href).toBe(
+        "https://sandbox.example.com/base/api/mcp",
+      );
+    });
+
+    it("addresses the endpoint a proxy serves, from the page's origin", () => {
+      const runtime = new RuntimeManager({
+        url: "https://sandbox.example.com/base",
+        mcpUrl: "/mcp/app",
+      });
+
+      expect(runtime.getMcpURL().href).toBe(
+        `${window.location.origin}/mcp/app`,
+      );
+    });
+
+    it("preserves an absolute mcpUrl", () => {
+      const runtime = new RuntimeManager({
+        url: "https://sandbox.example.com/base",
+        mcpUrl: "https://proxy.example.com/mcp/app",
+      });
+
+      expect(runtime.getMcpURL().href).toBe(
+        "https://proxy.example.com/mcp/app",
+      );
+    });
+  });
+
   describe("getTerminalWsURL", () => {
     it("should include dimensions in the terminal handshake", () => {
       const runtime = new RuntimeManager(mockConfig);

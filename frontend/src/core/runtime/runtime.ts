@@ -211,8 +211,18 @@ export class RuntimeManager {
     return this.formatHttpURL({ path: `/api/ai/${path}` });
   }
 
+  /**
+   * The server's MCP endpoint, which serves the editor's JSON tools.
+   * Requests send auth in headers (see `headers()`), never in the URL.
+   */
   public getMcpURL(): URL {
-    return this.formatHttpURL({ path: "/api/mcp" });
+    if (this.config.mcpUrl) {
+      return new URL(this.config.mcpUrl, window.location.origin);
+    }
+    return new URL(
+      this.formatHttpURL({ path: "/api/mcp" }).pathname,
+      this.httpURL.origin,
+    );
   }
 
   /**
