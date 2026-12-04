@@ -60,7 +60,7 @@ def test_package_manager_follows_sandbox_backend(
         patch("marimo._server.start.CompositeLspServer"),
         patch("marimo._server.start.initialize_fd_limit"),
         patch("marimo._server.start.initialize_signals"),
-        patch("marimo._server.start.uvicorn.Server", autospec=True) as server,
+        patch("marimo._server.start.Server", autospec=True) as server,
     ):
         start(
             workspace=DirectoryWorkspace(
@@ -124,7 +124,7 @@ def test_start_uses_resolved_server_config(
         patch("marimo._server.start.CompositeLspServer"),
         patch("marimo._server.start.initialize_fd_limit"),
         patch("marimo._server.start.initialize_signals"),
-        patch("marimo._server.start.uvicorn.Server", autospec=True) as server,
+        patch("marimo._server.start.Server", autospec=True) as server,
     ):
         start(
             config_manager=config_manager,
@@ -156,7 +156,6 @@ def test_start_uses_resolved_server_config(
         "external_port": app.state.port,
         "base_url": app.state.base_url,
         "headless": app.state.headless,
-        "skew_protection": app.state.skew_protection,
         "include_code": session_manager.include_code,
         "ttl_seconds": session_manager.ttl_seconds,
         "redirect_console_to_browser": session_manager.redirect_console_to_browser,
@@ -168,7 +167,6 @@ def test_start_uses_resolved_server_config(
         "external_port": 443,
         "base_url": "/prefix",
         "headless": True,
-        "skew_protection": False,
         "include_code": mode == SessionMode.EDIT,
         "ttl_seconds": None,
         "redirect_console_to_browser": mode == SessionMode.EDIT,

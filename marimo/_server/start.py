@@ -16,7 +16,6 @@ from marimo._config.manager import MarimoConfigManager
 from marimo._config.schema_utils import default_if_unset
 from marimo._config.settings import GLOBAL_SETTINGS
 from marimo._environments.sandbox import Backend
-from marimo._mcp.setup import McpType, setup_mcp_server
 from marimo._messaging.notification import StartupLogsNotification
 from marimo._runtime.commands import SerializedCLIArgs
 from marimo._runtime.parent_poller import start_parent_poller
@@ -25,9 +24,7 @@ from marimo._server.api.utils import format_url_host
 from marimo._server.config import (
     StarletteServerStateInit,
 )
-from marimo._server.host import HOST_API_PATH
 from marimo._server.host.lifespan import host as host_lifespan
-from marimo._server.host.record import host_url
 from marimo._server.lsp import CompositeLspServer, NoopLspServer
 from marimo._server.registry import LIFESPAN_REGISTRY
 from marimo._server.session_manager import SessionManager
@@ -36,7 +33,7 @@ from marimo._server.utils import (
     initialize_asyncio,
     initialize_fd_limit,
 )
-from marimo._server.uvicorn_utils import initialize_signals
+from marimo._server.uvicorn_utils import Server, initialize_signals
 from marimo._server.workspace import (
     DirectoryWorkspace,
     NotebookWorkspace,
@@ -199,9 +196,8 @@ def start(
     quiet: bool,
     cli_args: SerializedCLIArgs,
     argv: list[str],
+    mcp_url: str | None = None,
     remote_url: str | None = None,
-    mcp: McpType | None = None,
-    mcp_allow_remote: bool = False,
     server_startup_command: str | None = None,
     asset_url: str | None = None,
     sandbox: Backend | None = None,
@@ -240,16 +236,6 @@ def start(
             LOGGER.warning(
                 "Ignoring invalid MARIMO_ANCESTOR_PID=%r", ancestor_pid_env
             )
-
-    # Defaults when mcp is enabled
-    if mcp:
-        # Turn on watch mode
-        watch = True
-        # Turn off skew protection for MCP server
-        # since it is more convenient to connect to.
-        # Skew protection is not a security thing, but rather
-        # prevents connecting to old servers.
-        skew_protection = False
 
     # Find a free port if none is specified
     # if the user specifies a port, we don't try to find a free one
@@ -304,12 +290,8 @@ def start(
 
     agent_messaging_url = None
     if is_edit:
-        local_host_url = host_url(host, port, base_url)
-        if local_host_url is not None:
-            agent_messaging_url = local_host_url.removesuffix(HOST_API_PATH)
-        else:
-            url_host = format_url_host(host, port)
-            agent_messaging_url = f"http://{url_host}:{port}{base_url}"
+        url_host = format_url_host(host, port)
+        agent_messaging_url = f"http://{url_host}:{port}{base_url}"
 
     session_manager = SessionManager(
         workspace=workspace,
@@ -349,8 +331,6 @@ def start(
         *LIFESPAN_REGISTRY.get_all(),
     ]
 
-    mcp_enabled = mcp is not None and mode == SessionMode.EDIT
-
     (external_port, external_host) = _resolve_proxy(
         port, host, server_config.proxy
     )
@@ -371,14 +351,6 @@ def start(
         timeout=server_config.timeout,
     )
 
-    if mcp_enabled and mcp is not None:
-        # setup_mcp_server returns the lifespan for the chosen mode;
-        # appending it to lifespans_list works because Lifespans stores
-        # a reference to the list and iterates it at startup time.
-        lifespans_list.append(
-            setup_mcp_server(app, mcp, allow_remote=mcp_allow_remote)
-        )
-
     init_state = StarletteServerStateInit(
         port=external_port,
         host=external_host,
@@ -389,10 +361,9 @@ def start(
         session_manager=session_manager,
         config_manager=config_reader,
         remote_url=remote_url,
-        mcp_server_enabled=mcp_enabled,
-        skew_protection=skew_protection,
         enable_auth=enable_auth,
         startup_tip=startup_tip,
+        mcp_url=mcp_url,
     )
     init_state.apply(app.state)
 
@@ -410,7 +381,7 @@ def start(
     # Windows and avoid intermittent BlockingIOError under uvloop.
     loop_policy = "asyncio:SelectorEventLoop" if is_edit else "auto"
 
-    server = uvicorn.Server(
+    server = Server(
         uvicorn.Config(
             app,
             port=port,
@@ -431,7 +402,8 @@ def start(
             # loop can take an arbitrary string but mypy is complaining
             # expecting it to be a Literal
             loop=loop_policy,  # type:ignore[arg-type]
-        )
+        ),
+        endpoint=app.state.mcp_endpoint,
     )
     app.state.server = server
 

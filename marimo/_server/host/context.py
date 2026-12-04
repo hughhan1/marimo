@@ -11,6 +11,8 @@ from marimo._core.operations import Mutations
 from marimo._server.host.notebook_api import ServerContext, served
 
 if TYPE_CHECKING:
+    from starlette.requests import HTTPConnection
+
     from marimo._server.host.bridge import SessionBridge
 
 
@@ -27,3 +29,12 @@ class HostContext:
     def __post_init__(self) -> None:
         self.mutations = Mutations(self.bridge.host)
         self.api = served(self)
+
+
+def host_context(request: HTTPConnection) -> HostContext:
+    """The host the editor serves while it runs."""
+    context: HostContext | None = getattr(
+        request.app.state, "host_context", None
+    )
+    assert context is not None, "The editor serves the host while it runs"
+    return context
