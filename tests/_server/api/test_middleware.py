@@ -55,7 +55,6 @@ def init_state(
     *,
     session_manager: SessionManager,
     enable_auth: bool = True,
-    skew_protection: bool = False,
     base_url: str = "",
 ) -> StarletteServerStateInit:
     return StarletteServerStateInit(
@@ -68,8 +67,6 @@ def init_state(
         session_manager=session_manager,
         config_manager=MarimoConfigManager(UserConfigStore()),
         remote_url=None,
-        mcp_server_enabled=False,
-        skew_protection=skew_protection,
         enable_auth=enable_auth,
     )
 
@@ -107,9 +104,9 @@ def test_base_url() -> None:
     assert response.status_code == 404, response.text
 
     # API, fails when missing base_url
-    response = client.get("/foo/api/status")
+    response = client.get("/foo/api/status", headers=token_header())
     assert response.status_code == 200, response.text
-    response = client.get("/api/status")
+    response = client.get("/api/status", headers=token_header())
     assert response.status_code == 404, response.text
 
 
@@ -147,21 +144,15 @@ def with_server(app: Starlette) -> Starlette:
     return app
 
 
-def test_skew_protection_skips_execute(edit_app: Starlette) -> None:
-    """POST /api/kernel/execute is exempt from skew protection."""
-    client = TestClient(edit_app, raise_server_exceptions=False)
-
-    # An invalid skew token would normally return 401, but the execute
-    # endpoint is exempt.  The endpoint itself will fail (no session),
-    # but it should NOT be blocked by skew protection (401).
-    response = client.post(
-        "/api/kernel/execute",
-        headers=token_header("fake-token", "wrong-skew-id"),
-        json={"code": "1+1"},
-    )
-    assert response.status_code != 401, (
-        "skew protection should not gate /api/kernel/execute"
-    )
+def test_skew_protection_admits_a_caller_without_a_token(
+    edit_app: Starlette,
+) -> None:
+    """A program calling a tool has no page, so it sends no server token."""
+    client = TestClient(edit_app)
+    headers = token_header("fake-token")
+    del headers["Marimo-Server-Token"]
+    response = client.post("/api/home/running_notebooks", headers=headers)
+    assert response.status_code == 200, response.text
 
 
 def test_skew_protection_enforced_for_form_content_type(
@@ -179,11 +170,12 @@ def test_skew_protection_enforced_for_form_content_type(
     )
     assert response.status_code == 401, response.text
 
-    # And a valid skew token still passes.
+    # And a valid skew token still passes. The tool takes no arguments, so
+    # the form is empty.
     response = client.post(
         "/api/home/running_notebooks",
         headers=token_header("fake-token"),
-        data={"foo": "bar"},
+        data={},
     )
     assert response.status_code == 200, response.text
 
@@ -209,7 +201,6 @@ def test_skew_protection_disabled() -> None:
     app = create_starlette_app(base_url="", skew_protection=False)
     init_state(
         session_manager=get_mock_session_manager(mode=SessionMode.EDIT),
-        skew_protection=False,
     ).apply(app.state)
     # Mock out the server
     with_server(app)
@@ -474,7 +465,6 @@ class TestProxyMiddleware:
         with_server(app)
         init_state(
             session_manager=get_mock_session_manager(mode=SessionMode.EDIT),
-            skew_protection=False,
         ).apply(app.state)
         return app
 
@@ -516,7 +506,6 @@ class TestProxyMiddleware:
         with_server(app)
         init_state(
             session_manager=get_mock_session_manager(mode=SessionMode.EDIT),
-            skew_protection=False,
         ).apply(app.state)
         return app
 
@@ -888,7 +877,6 @@ class TestLspProxyAuth:
         with_server(app)
         init_state(
             session_manager=get_mock_session_manager(mode=SessionMode.EDIT),
-            skew_protection=False,
         ).apply(app.state)
         return app
 
@@ -990,7 +978,6 @@ class TestLspProxyAuth:
                 session_manager=get_mock_session_manager(
                     mode=SessionMode.EDIT
                 ),
-                skew_protection=False,
                 base_url="/notebook",
             ).apply(app.state)
 

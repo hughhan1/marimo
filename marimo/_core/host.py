@@ -77,6 +77,9 @@ class _NotebookRecords(Mapping[str, protocol.Notebook]):
     def __getitem__(self, key: str) -> protocol.Notebook:
         return self._records[key]
 
+    def __contains__(self, key: object) -> bool:
+        return key in self._records
+
     def __iter__(self) -> Iterator[str]:
         return iter(self._records)
 
@@ -352,6 +355,17 @@ class Host:
 
         def filtered(event: RoutedEvent) -> None:
             if event.visible_in(notebook_id) and event.wanted(kinds, run_id):
+                listener(event)
+
+        return self._stream.subscribe(filtered)
+
+    def subscribe_notebooks(self, listener: Listener) -> Callable[[], None]:
+        """Subscribe to every notebook's events, as its notebook stream has them."""
+
+        def filtered(event: RoutedEvent) -> None:
+            if event.notebook_id is not None and event.visible_in(
+                event.notebook_id
+            ):
                 listener(event)
 
         return self._stream.subscribe(filtered)

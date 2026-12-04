@@ -17,9 +17,8 @@ import { notebookIsRunningAtom } from "../executions";
 import { activeNotebookReplicaAtom } from "../session/active-notebook";
 import { flushDocument } from "../cells/document";
 import { createWasmNotebookBackend } from "../transports/wasm";
-import type { ClientCommand } from "../kernel/messages";
+import type { WireCommand } from "../kernel/messages";
 import { getInitialAppMode } from "../mode";
-import { API } from "../network/api";
 import { withDevAssetUrl } from "../network/export-asset-url";
 import type {
   EditRequests,
@@ -39,7 +38,6 @@ import type {
   FileUpdateResponse,
   FormatResponse,
   RunRequests,
-  SaveUserConfigurationRequest,
   Snippets,
 } from "../network/types";
 import { filenameAtom } from "../saving/file-state";
@@ -268,7 +266,7 @@ export class PyodideBridge implements RunRequests, EditRequests {
             this.interruptReceipts.delete(key);
           }
         }
-        const key = call.headers["idempotency-key"];
+        const key = call.idempotency_key;
         if (!key || this.interruptReceipts.has(key)) {
           return this.rpc.proxy.request.notebookCall(call);
         }
@@ -281,10 +279,10 @@ export class PyodideBridge implements RunRequests, EditRequests {
         if (call.operation === "runtime.interrupt") {
           this.interruptEveryRun();
         } else if (call.operation === "runtime.cancel") {
-          if (this.isRunning(call.params.run_id)) {
+          if (this.isRunning(call.run_id)) {
             this.raiseInterrupt();
           } else {
-            this.pendingInterrupts.add(call.params.run_id);
+            this.pendingInterrupts.add(call.run_id);
           }
         }
         try {
@@ -292,8 +290,8 @@ export class PyodideBridge implements RunRequests, EditRequests {
           if (
             typeof reply === "object" &&
             reply !== null &&
-            "status" in reply &&
-            reply.status !== 202
+            "ok" in reply &&
+            reply.ok !== true
           ) {
             this.interruptReceipts.delete(key);
           }
@@ -448,16 +446,18 @@ export class PyodideBridge implements RunRequests, EditRequests {
       payload: request,
     });
 
-    return API.post<SaveUserConfigurationRequest>(
-      "/kernel/save_user_config",
-      request,
-      { baseUrl: "/" },
-    ).catch((error) => {
-      // Just log to the console. It is likely a user who hosts their own web-assembly
-      // won't use this.
-      Logger.error(error);
-      return null;
-    });
+    return fetch("/api/kernel/save_user_config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    })
+      .then(() => null)
+      .catch((error) => {
+        // Just log to the console. It is likely a user who hosts their own web-assembly
+        // won't use this.
+        Logger.error(error);
+        return null;
+      });
   };
 
   public saveAppConfig: EditRequests["saveAppConfig"] = async (request) => {
@@ -553,7 +553,7 @@ export class PyodideBridge implements RunRequests, EditRequests {
   public sendCreateFileOrFolder: EditRequests["sendCreateFileOrFolder"] =
     async (request) => {
       // The WASM RPC boundary can only carry JSON, so we base64-encode the
-      // file bytes here. The HTTP transport uses multipart/form-data instead.
+      // file bytes here.
       let contents: string | null = null;
       if (request.file) {
         const dataUrl = await serializeBlob(request.file);
@@ -565,7 +565,7 @@ export class PyodideBridge implements RunRequests, EditRequests {
           path: request.path,
           type: request.type,
           name: request.name,
-          contents,
+          contents: contents ?? undefined,
         },
       });
       return response as FileCreateResponse;
@@ -792,7 +792,7 @@ export class PyodideBridge implements RunRequests, EditRequests {
   public listStorageEntries = throwNotImplemented;
   public downloadStorage = throwNotImplemented;
 
-  private async putControlRequest(operation: ClientCommand) {
+  private async putControlRequest(operation: WireCommand) {
     await this.rpc.proxy.request.bridge({
       functionName: "put_control_request",
       payload: operation,

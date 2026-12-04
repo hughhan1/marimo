@@ -1,7 +1,6 @@
 # Copyright 2026 Marimo. All rights reserved.
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 import time
@@ -32,6 +31,7 @@ from tests._server.api.endpoints.ws_helpers import (
     receive_notification,
     receive_until,
 )
+from tests._server.mcp_client import call_tool
 from tests._server.mocks import (
     get_session_manager,
     get_single_notebook_id,
@@ -42,8 +42,6 @@ from tests._server.mocks import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from starlette.testclient import TestClient
 
 SESSION_ID = SessionId("session-123")
@@ -51,53 +49,6 @@ HEADERS = {
     "Marimo-Session-Id": SESSION_ID,
     **token_header("fake-token"),
 }
-STABLE_SESSION_HEADER = "Marimo-Stable-Session-Id"
-
-
-def _count_execute_interrupts(
-    client: TestClient, *, watcher_fires: bool, stream_cancelled: bool
-) -> int:
-    """POST `/api/kernel/execute` with a simulated client disconnect and
-    return how many times the session interrupted the kernel.
-
-    Args:
-        client (TestClient): Client with a live session `SESSION_ID`.
-        watcher_fires (bool): The disconnect watcher sees the disconnect.
-        stream_cancelled (bool): The response stream is cancelled.
-    """
-
-    session = get_session_manager(client).get_session(SESSION_ID)
-    assert session is not None
-
-    async def wait_for_disconnect(request: object) -> None:  # noqa: ARG001
-        if not watcher_fires:
-            await asyncio.Event().wait()
-
-    async def stream(self: object):  # noqa: ARG001
-        # Yield to the event loop so the watcher task runs first.
-        await asyncio.sleep(0.05)
-        if stream_cancelled:
-            raise asyncio.CancelledError()
-        if False:
-            yield ""
-
-    with (
-        patch(
-            "marimo._server.api.endpoints.execution.wait_for_http_disconnect",
-            wait_for_disconnect,
-        ),
-        patch.object(scratchpad_mod.ScratchCellListener, "stream", stream),
-        patch.object(session, "put_control_request"),
-        patch.object(session, "try_interrupt") as try_interrupt,
-    ):
-        response = client.post(
-            "/api/kernel/execute",
-            headers=HEADERS,
-            json={"code": "x = 1"},
-        )
-
-    assert response.status_code == 200, response.text
-    return try_interrupt.call_count
 
 
 class TestExecutionRoutes_EditMode:
@@ -110,6 +61,38 @@ class TestExecutionRoutes_EditMode:
             json={
                 "objectIds": ["ui-element-1", "ui-element-2"],
                 "values": ["value1", "value2"],
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "application/json"
+        assert "success" in response.json()
+
+    @staticmethod
+    @with_session(SESSION_ID)
+    def test_instantiate(client: TestClient) -> None:
+        response = client.post(
+            "/api/kernel/instantiate",
+            headers=HEADERS,
+            json={
+                "objectIds": ["ui-element-1", "ui-element-2"],
+                "values": ["value1", "value2"],
+                "autoRun": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "application/json"
+        assert "success" in response.json()
+
+    @staticmethod
+    @with_session(SESSION_ID)
+    def test_instantiate_autorun_false(client: TestClient) -> None:
+        response = client.post(
+            "/api/kernel/instantiate",
+            headers=HEADERS,
+            json={
+                "objectIds": ["ui-element-1", "ui-element-2"],
+                "values": ["value1", "value2"],
+                "autoRun": False,
             },
         )
         assert response.status_code == 200, response.text
@@ -161,12 +144,15 @@ class TestExecutionRoutes_EditMode:
         bridge = client.app.state.host_context.bridge  # type: ignore[union-attr]
         notebook = bridge.notebook_for_session(session)
         assert notebook is not None
-        response = client.post(
-            f"/api/marimo/v1/notebooks/{notebook.id}/runtime/interrupt",
-            headers={**HEADERS, "Idempotency-Key": "interrupt"},
+        response = call_tool(
+            client,
+            "runtime.interrupt",
+            headers=HEADERS,
+            idempotency_key="interrupt",
+            notebook_id=notebook.id,
         )
-        assert response.status_code == 202, response.text
-        assert response.json()["state"]["status"] == "ready"
+        assert response.ok, response.problem
+        assert response.data["state"]["status"] == "ready"
 
     @staticmethod
     @with_session(SESSION_ID)
@@ -204,11 +190,8 @@ class TestExecutionRoutes_EditMode:
         assert response.json()["state"] == "idle"
 
     @staticmethod
+    @with_session(SESSION_ID)
     def test_restart_session(client: TestClient) -> None:
-        with client.websocket_connect(
-            f"/ws?session_id={SESSION_ID}&access_token=fake-token"
-        ) as websocket:
-            receive_until("kernel-ready", websocket)
         response = client.post("/api/kernel/restart_session", headers=HEADERS)
         assert response.status_code == 200, response.text
         assert response.headers["content-type"] == "application/json"
@@ -226,11 +209,8 @@ class TestExecutionRoutes_EditMode:
             },
             headers=HEADERS,
         )
-        assert response.status_code == 202, response.text
-        assert response.json()["origin"] == {
-            "kind": "cells",
-            "cell_ids": ["cell-1", "cell-2"],
-        }
+        assert response.ok, response.problem
+        assert response.data["id"]
 
     @staticmethod
     @with_session(SESSION_ID)
@@ -246,9 +226,7 @@ class TestExecutionRoutes_EditMode:
 
     @staticmethod
     @with_session(SESSION_ID)
-    def test_execute_with_stable_session_id(client: TestClient) -> None:
-
-        from marimo._server import scratchpad as scratchpad_mod
+    def test_execute_by_notebook_id_without_a_tab(client: TestClient) -> None:
 
         session = get_session_manager(client).get_session(SESSION_ID)
         assert session is not None
@@ -258,27 +236,24 @@ class TestExecutionRoutes_EditMode:
         def capture(req: object, from_consumer_id: object) -> None:  # noqa: ARG001
             captured.append(req)
 
-        async def empty_stream(
-            self: object,  # noqa: ARG001
-        ) -> AsyncGenerator[str, None]:
-            if False:
-                yield ""
+        async def completed(self: object, timeout: object = None) -> None:  # noqa: ARG001
+            return None
 
         with (
             patch.object(session, "put_control_request", side_effect=capture),
             patch.object(
                 scratchpad_mod.ScratchCellListener,
-                "stream",
-                empty_stream,
+                "wait",
+                completed,
             ),
         ):
             response = client.post(
                 "/api/kernel/execute",
-                headers={
-                    STABLE_SESSION_HEADER: session.stable_id,
-                    **token_header("fake-token"),
+                headers=token_header("fake-token"),
+                json={
+                    "code": "x = 1",
+                    "notebook_id": get_single_notebook_id(client),
                 },
-                json={"code": "x = 1"},
             )
 
         assert response.status_code == 200, response.text
@@ -292,57 +267,11 @@ class TestExecutionRoutes_EditMode:
 
     @staticmethod
     @with_session(SESSION_ID)
-    def test_execute_rejects_conflicting_session_ids(
-        client: TestClient,
-    ) -> None:
-        session = get_session_manager(client).get_session(SESSION_ID)
-        assert session is not None
-
-        response = client.post(
-            "/api/kernel/execute",
-            headers={
-                **HEADERS,
-                STABLE_SESSION_HEADER: session.stable_id,
-            },
-            json={"code": "x = 1"},
-        )
-
-        assert response.status_code == 400, response.text
-        assert response.json() == {
-            "detail": (
-                "Marimo-Stable-Session-Id cannot be combined with "
-                "Marimo-Session-Id."
-            )
-        }
-
-    @staticmethod
-    @with_session(SESSION_ID)
-    def test_execute_rejects_unknown_stable_session_id(
-        client: TestClient,
-    ) -> None:
-        response = client.post(
-            "/api/kernel/execute",
-            headers={
-                STABLE_SESSION_HEADER: "sess-unknown",
-                **token_header("fake-token"),
-            },
-            json={"code": "x = 1"},
-        )
-
-        assert response.status_code == 404, response.text
-        assert response.json() == {
-            "detail": "Invalid stable session id: sess-unknown"
-        }
-
-    @staticmethod
-    @with_session(SESSION_ID)
     def test_execute_injects_screenshot_meta(client: TestClient) -> None:
         """Inject the trusted server URL, auth token, and notebook key
         so screenshots authenticate and attach to the active notebook.
         """
         from unittest.mock import PropertyMock
-
-        from marimo._server import scratchpad as scratchpad_mod
 
         session = get_session_manager(client).get_session(SESSION_ID)
         assert session is not None
@@ -352,9 +281,8 @@ class TestExecutionRoutes_EditMode:
         def capture(req: object, from_consumer_id: object) -> None:  # noqa: ARG001
             captured.append(req)
 
-        async def empty_stream(self: object):  # noqa: ARG001
-            if False:
-                yield ""  # makes this an async generator that yields nothing
+        async def completed(self: object, timeout: object = None) -> None:  # noqa: ARG001
+            return None
 
         for path in [None, "notebooks/my notebook.py"]:
             captured.clear()
@@ -370,8 +298,8 @@ class TestExecutionRoutes_EditMode:
                 ),
                 patch.object(
                     scratchpad_mod.ScratchCellListener,
-                    "stream",
-                    empty_stream,
+                    "wait",
+                    completed,
                 ),
             ):
                 response = client.post(
@@ -404,7 +332,7 @@ class TestExecutionRoutes_EditMode:
     def test_execute_attaches_cell_outputs_snapshot(
         client: TestClient,
     ) -> None:
-        """`/api/kernel/execute` must populate `cell_outputs` from the
+        """`kernel_execute` must populate `cell_outputs` from the
         session view so code_mode can expose `cell.output` and
         `cell.console_outputs`.  Regression guard: removing the
         construction line in the endpoint should fail this test.
@@ -412,7 +340,6 @@ class TestExecutionRoutes_EditMode:
 
         from marimo._messaging.cell_output import CellChannel, CellOutput
         from marimo._messaging.notification import CellNotification
-        from marimo._server import scratchpad as scratchpad_mod
 
         session = get_session_manager(client).get_session(SESSION_ID)
         assert session is not None
@@ -437,16 +364,15 @@ class TestExecutionRoutes_EditMode:
         def capture(req: object, from_consumer_id: object) -> None:  # noqa: ARG001
             captured.append(req)
 
-        async def empty_stream(self: object):  # noqa: ARG001
-            if False:
-                yield ""
+        async def completed(self: object, timeout: object = None) -> None:  # noqa: ARG001
+            return None
 
         with (
             patch.object(session, "put_control_request", side_effect=capture),
             patch.object(
                 scratchpad_mod.ScratchCellListener,
-                "stream",
-                empty_stream,
+                "wait",
+                completed,
             ),
         ):
             response = client.post(
@@ -468,49 +394,6 @@ class TestExecutionRoutes_EditMode:
 
     @staticmethod
     @with_session(SESSION_ID)
-    def test_execute_interrupts_kernel_on_watched_disconnect(
-        client: TestClient,
-    ) -> None:
-        """On ASGI spec >= 2.4 servers only the disconnect watcher sees
-        the disconnect. It must interrupt the kernel."""
-        assert (
-            _count_execute_interrupts(
-                client, watcher_fires=True, stream_cancelled=False
-            )
-            == 1
-        )
-
-    @staticmethod
-    @with_session(SESSION_ID)
-    def test_execute_interrupts_kernel_on_cancelled_response(
-        client: TestClient,
-    ) -> None:
-        """On ASGI spec < 2.4 servers the response is cancelled and the
-        watcher never fires. The cancellation must interrupt the kernel."""
-        assert (
-            _count_execute_interrupts(
-                client, watcher_fires=False, stream_cancelled=True
-            )
-            == 1
-        )
-
-    @staticmethod
-    @with_session(SESSION_ID)
-    def test_execute_interrupts_kernel_once_per_disconnect(
-        client: TestClient,
-    ) -> None:
-        """On ASGI spec 2.3 servers both the disconnect watcher and the
-        response cancellation observe one client disconnect. The kernel
-        must receive one interrupt, not two."""
-        assert (
-            _count_execute_interrupts(
-                client, watcher_fires=True, stream_cancelled=True
-            )
-            == 1
-        )
-
-    @staticmethod
-    @with_session(SESSION_ID)
     def test_takeover_no_file_key(client: TestClient) -> None:
         response = client.post(
             "/api/kernel/takeover",
@@ -518,16 +401,18 @@ class TestExecutionRoutes_EditMode:
         )
         assert response.status_code == 200, response.text
         assert response.headers["content-type"] == "application/json"
-        assert response.json()["status"] == "ok"
+        assert response.json() == {"success": True}
 
     @staticmethod
     @with_session(SESSION_ID)
-    def test_takeover_missing_session_id_header(client: TestClient) -> None:
+    def test_takeover_needs_a_tab(client: TestClient) -> None:
         response = client.post(
             "/api/kernel/takeover",
             headers=token_header("fake-token"),
+            json={"notebook_id": get_single_notebook_id(client)},
         )
         assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "Cannot take over session."}
 
     @staticmethod
     @with_session(SESSION_ID)
@@ -538,7 +423,7 @@ class TestExecutionRoutes_EditMode:
         )
         assert response.status_code == 200, response.text
         assert response.headers["content-type"] == "application/json"
-        assert response.json()["status"] == "ok"
+        assert response.json() == {"success": True}
 
     @staticmethod
     @pytest.mark.skipif(
@@ -563,7 +448,7 @@ class TestExecutionRoutes_EditMode:
             },
             headers=HEADERS,
         )
-        assert response.status_code == 202, response.text
+        assert response.ok, response.problem
 
         # Sleep for 1 second (test)
         time.sleep(1.0)
@@ -606,6 +491,34 @@ class TestExecutionRoutes_RunMode:
 
     @staticmethod
     @with_read_session(SESSION_ID)
+    def test_instantiate(client: TestClient) -> None:
+        response = client.post(
+            "/api/kernel/instantiate",
+            headers=HEADERS,
+            json={
+                "objectIds": ["ui-element-1", "ui-element-2"],
+                "values": ["value1", "value2"],
+                "autoRun": True,
+            },
+        )
+        assert response.status_code == 401, response.text
+
+    @staticmethod
+    @with_read_session(SESSION_ID)
+    def test_instantiate_autorun_false(client: TestClient) -> None:
+        response = client.post(
+            "/api/kernel/instantiate",
+            headers=HEADERS,
+            json={
+                "objectIds": ["ui-element-1", "ui-element-2"],
+                "values": ["value1", "value2"],
+                "autoRun": False,
+            },
+        )
+        assert response.status_code == 401, response.text
+
+    @staticmethod
+    @with_read_session(SESSION_ID)
     def test_function_call(client: TestClient) -> None:
         response = client.post(
             "/api/kernel/function_call",
@@ -649,11 +562,14 @@ class TestExecutionRoutes_RunMode:
         bridge = client.app.state.host_context.bridge  # type: ignore[union-attr]
         notebook = bridge.notebook_for_session(session)
         assert notebook is not None
-        response = client.post(
-            f"/api/marimo/v1/notebooks/{notebook.id}/runtime/interrupt",
-            headers={**HEADERS, "Idempotency-Key": "read-interrupt"},
+        response = call_tool(
+            client,
+            "runtime.interrupt",
+            headers=HEADERS,
+            idempotency_key="read-interrupt",
+            notebook_id=notebook.id,
         )
-        assert response.status_code == 403, response.text
+        assert response.problem["type"].endswith(":forbidden")
 
     @staticmethod
     @with_read_session(SESSION_ID)
@@ -675,12 +591,15 @@ class TestExecutionRoutes_RunMode:
         bridge = client.app.state.host_context.bridge  # type: ignore[union-attr]
         notebook = bridge.notebook_for_session(session)
         assert notebook is not None
-        response = client.post(
-            f"/api/marimo/v1/notebooks/{notebook.id}/runtime/runs",
-            headers={**HEADERS, "Idempotency-Key": "read-run"},
-            json={"cells": [{"id": "cell-1"}]},
+        response = call_tool(
+            client,
+            "runtime.run",
+            headers=HEADERS,
+            idempotency_key="read-run",
+            notebook_id=notebook.id,
+            cells=[{"id": "cell-1"}],
         )
-        assert response.status_code == 403, response.text
+        assert response.problem["type"].endswith(":forbidden")
 
     @staticmethod
     @with_read_session(SESSION_ID)
@@ -717,7 +636,7 @@ class TestExecutionRoutes_RunMode:
             },
             headers=HEADERS,
         )
-        assert response.status_code == 202, response.text
+        assert response.ok, response.problem
 
         # Sleep for .5 seconds
         time.sleep(0.5)

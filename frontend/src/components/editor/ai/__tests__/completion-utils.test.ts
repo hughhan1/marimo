@@ -24,6 +24,10 @@ vi.mock("@/core/codemirror/copilot/getCodes", () => ({
   getCodes: vi.fn(),
 }));
 
+beforeEach(() => {
+  MockExecutions.seed(store, []);
+});
+
 function setBindings(bindings: Pick<Variable, "name" | "type" | "preview">[]) {
   MockExecutions.seed(
     store,
@@ -242,6 +246,7 @@ describe("getAICompletionBody", () => {
           "variables": [],
         },
         "includeOtherCode": "// Some other code",
+        "notebookId": "n1",
       }
     `);
   });
@@ -276,6 +281,7 @@ describe("getAICompletionBody", () => {
           "variables": [],
         },
         "includeOtherCode": "// Some other code",
+        "notebookId": "n1",
       }
     `);
   });
@@ -298,6 +304,7 @@ describe("getAICompletionBody", () => {
           "variables": [],
         },
         "includeOtherCode": "// Some other code",
+        "notebookId": "n1",
       }
     `);
   });
@@ -328,6 +335,7 @@ describe("getAICompletionBody", () => {
           "variables": [],
         },
         "includeOtherCode": "// Some other code",
+        "notebookId": "n1",
       }
     `);
   });

@@ -22,15 +22,15 @@ from marimo._server.session_manager import SessionManager
 from marimo._server.utils import initialize_asyncio
 from marimo._session.queue import ProcessLike
 from marimo._session.session import SessionImpl
+from tests._server import mcp_client
 from tests._server.mocks import get_mock_session_manager
+
+mcp_client.install()
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
 
     from websockets.sync.server import Server as WebSocketServer
-
-# Module-level app only for client_with_lifespans fixture
-_module_app = create_starlette_app(base_url="", enable_auth=True)
 
 
 @contextmanager
@@ -104,7 +104,8 @@ def init() -> bool:
 
 @pytest.fixture(scope="module")
 def client_with_lifespans() -> Generator[TestClient, None, None]:
-    with TestClient(_module_app) as c:
+    app = create_starlette_app(base_url="", enable_auth=True)
+    with TestClient(app) as c:
         yield c
 
 
@@ -143,8 +144,6 @@ def client(user_config_manager: UserConfigStore) -> Iterator[TestClient]:
         session_manager=get_mock_session_manager(),
         config_manager=MarimoConfigManager(user_config_manager),
         remote_url=None,
-        mcp_server_enabled=False,
-        skew_protection=False,
         enable_auth=True,
     ).apply(app.state)
 

@@ -53,28 +53,25 @@ If you would like to deploy your application at a subpath, you can set the `--ba
 marimo run app.py --base-url /subpath
 ```
 
-### Deploying without WebSockets (experimental)
+### Proxies and streaming
 
-marimo streams kernel messages to the browser over a WebSocket by default.
-Some proxies and hosting services handle WebSockets poorly or not at all; for
-these deployments, you can switch the kernel connection to server-sent
-events (SSE) over plain HTTP with the `MARIMO_SERVER_TRANSPORT` environment
-variable:
+marimo streams kernel messages to the browser over plain HTTP: each page
+subscribes to its session through `POST /mcp`, and the answer is a
+`text/event-stream` that stays open. Make sure proxies do not buffer those
+responses. Browsers cap concurrent HTTP/1.1 connections per origin
+(typically 6), so prefer serving over HTTP/2 when many notebook tabs may be
+open at once. The terminal and language servers (LSP) in `marimo edit` still
+require WebSockets.
+
+A proxy may serve that endpoint at another URL than `<base-url>/mcp`. Tell the
+page where with `--mcp-url`; a path is resolved against the page's origin. A
+proxy that rewrites the `Host` header also needs `--allow-origins` set to the
+public origin, and one that authenticates visitors itself and removes their
+`Authorization` header needs `--no-token`:
 
 ```bash
-MARIMO_SERVER_TRANSPORT=sse marimo run app.py
+marimo run app.py --mcp-url /mcp/app --allow-origins https://example.com --no-token
 ```
-
-This setting is experimental. Keep in mind:
-
-- The terminal and language servers (LSP) in `marimo edit` still require
-  WebSockets and are unaffected by this setting.
-- Make sure proxies do not buffer the `/sse` endpoint's
-  `text/event-stream` responses (marimo sends `Cache-Control: no-transform`
-  and `X-Accel-Buffering: no` headers, and a keep-alive comment every 20
-  seconds).
-- Browsers cap concurrent HTTP/1.1 connections per origin (typically 6), so
-  prefer serving over HTTP/2 when many notebook tabs may be open at once.
 
 ### Including code in your application
 

@@ -107,8 +107,7 @@ function renderButton({
     snapshot: null,
     transportType: "websocket",
     url: () => "ws://localhost/ws",
-    headers: () => ({ "Marimo-Server-Token": "test-token" }),
-    notebookUrl: (id) => new URL(id, new URL(".", NOTEBOOK_URL)),
+    headers: () => ({}),
     waitUntilReady: async () => undefined,
     checkHealth: async () => true,
   });
@@ -145,15 +144,28 @@ function openRecipients() {
 }
 
 async function lastRequest() {
-  const [url, init] = await waitFor(() => {
-    expect(fetch).toHaveBeenCalled();
-    return fetch.mock.lastCall!;
+  const call = await waitFor(() => {
+    const toolCalls = fetch.mock.calls.filter(([, init]) => {
+      try {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+          method?: unknown;
+        };
+        return parsed.method === "tools/call";
+      } catch {
+        return false;
+      }
+    });
+    expect(toolCalls.length).toBeGreaterThan(0);
+    return toolCalls.at(-1)!;
   });
-  return new Request(url, init);
+  return new Request(call[0], call[1]);
 }
 
 async function sentEvent() {
-  return (await lastRequest()).json();
+  const rpc = (await (await lastRequest()).json()) as {
+    params: { arguments: { type: string; data: unknown } };
+  };
+  return { type: rpc.params.arguments.type, data: rpc.params.arguments.data };
 }
 
 function errorEvent(message: unknown, to: string | null = AGENT.identity) {
@@ -167,9 +179,28 @@ describe("SendErrorReportButton", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal("fetch", fetch);
-    fetch
-      .mockReset()
-      .mockImplementation(async () => new Response(null, { status: 204 }));
+    fetch.mockReset().mockImplementation(async (_url, init) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+        id?: number;
+        method?: string;
+      };
+      if (rpc.method === "server/discover") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id ?? 1,
+          result: {
+            protocolVersion: "2026-07-28",
+            serverInfo: { name: "marimo", version: "0.0.0" },
+            capabilities: {},
+          },
+        });
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id ?? 1,
+        result: { content: [], structuredContent: {} },
+      });
+    });
     vi.mocked(toast).mockReturnValue({
       id: "notice",
       dismiss: vi.fn(),
@@ -299,20 +330,27 @@ describe("SendErrorReportButton", () => {
     async (failure) => {
       const detail = "Publication failed";
       if (failure === "host") {
-        fetch.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              type: "urn:marimo:problem:internal",
-              title: "Internal error",
-              status: 500,
-              detail,
-            }),
-            {
-              status: 500,
-              headers: { "Content-Type": "application/problem+json" },
+        fetch.mockImplementationOnce(async (_url, init) => {
+          const rpc = JSON.parse(String(init?.body ?? "{}")) as { id?: number };
+          return Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id ?? 1,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    type: "urn:marimo:problem:internal",
+                    title: "Internal error",
+                    status: 500,
+                    detail,
+                  }),
+                },
+              ],
             },
-          ),
-        );
+          });
+        });
       } else {
         fetch.mockRejectedValueOnce(new Error(detail));
       }

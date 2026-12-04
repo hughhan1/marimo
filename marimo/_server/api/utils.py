@@ -4,29 +4,21 @@ from __future__ import annotations
 import subprocess
 import sys
 import webbrowser
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from shutil import which
 from typing import (
     TYPE_CHECKING,
-    Any,
-    Generic,
     Protocol,
     TypeVar,
     runtime_checkable,
 )
 
-import msgspec
-
+from marimo._messaging.notification import ConsumerCapabilities
 from marimo._runtime.commands import CommandMessage
 from marimo._server.models.models import SuccessResponse
 from marimo._types.ids import ConsumerId
 from marimo._utils.parse_dataclass import parse_raw
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-    from starlette.datastructures import UploadFile
     from starlette.requests import Request
 
     from marimo._server.api.deps import AppState, AppStateBase
@@ -42,46 +34,6 @@ async def parse_request(
     )
 
 
-S = TypeVar("S", bound=msgspec.Struct)
-
-
-@dataclass
-class MultipartRequest(Generic[S]):
-    """Parsed multipart body. `files` holds un-read `UploadFile` handles
-    so callers can stream large parts instead of buffering."""
-
-    body: S
-    files: dict[str, UploadFile]
-
-
-@asynccontextmanager
-async def parse_multipart_request(
-    request: Request, cls: type[S]
-) -> AsyncIterator[MultipartRequest[S]]:
-    """Parse a multipart/form-data body into a msgspec.Struct + uploads.
-
-    Must be used as an async context manager: `UploadFile` parts stay
-    readable for the body of the `async with`, and their spooled temp
-    files are closed on exit.
-
-    Raises msgspec.ValidationError if required string fields are missing
-    or invalid.
-    """
-    # Lazy import so this module stays import-safe under pyodide.
-    from starlette.datastructures import UploadFile
-
-    async with request.form() as form:
-        string_payload: dict[str, Any] = {}
-        files: dict[str, UploadFile] = {}
-        for key, value in form.multi_items():
-            if isinstance(value, UploadFile):
-                files[key] = value
-            elif isinstance(value, str):
-                string_payload[key] = value
-        body = msgspec.convert(string_payload, cls, strict=False)
-        yield MultipartRequest(body=body, files=files)
-
-
 @runtime_checkable
 class RequestAsCommand(Protocol):
     """Protocol for requests that can be converted to commands."""
@@ -92,10 +44,11 @@ class RequestAsCommand(Protocol):
 def enforce_consumer_capability(
     app_state: AppState, command: CommandMessage | type[CommandMessage]
 ) -> None:
-    """Raise 403 if the calling consumer lacks the command's capability.
+    """Raise 403 if the calling tab lacks the command's capability.
 
     Advisory mirror of the control-request chokepoint: gives HTTP clients an
-    honest refusal. The chokepoint remains the authority.
+    honest refusal. The chokepoint remains the authority. A caller that
+    names no tab acts on its token's scope alone.
 
     Raises marimo's `HTTPException` rather than Starlette's so the status
     survives the global error handler, which rewrites Starlette 403s to 401s
@@ -117,10 +70,10 @@ def enforce_consumer_capability(
         )
 
 
-def tab_capabilities(session: Session | None, tab: ConsumerId) -> Any:
+def tab_capabilities(
+    session: Session | None, tab: ConsumerId
+) -> ConsumerCapabilities:
     """What a page tab may do in `session`, as a viewer unless it joined it."""
-    from marimo._messaging.notification import ConsumerCapabilities
-
     if session is None or (consumer := session.room.get_consumer(tab)) is None:
         return ConsumerCapabilities.VIEWER
     return session.room.get_capabilities(consumer)
@@ -144,8 +97,7 @@ async def dispatch_control_request(
         body = body.as_command()
     enforce_consumer_capability(app_state, body)
     app_state.require_current_session().put_control_request(
-        body,
-        from_consumer_id=ConsumerId(app_state.require_current_session_id()),
+        body, from_consumer_id=app_state.tab
     )
     return SuccessResponse()
 
@@ -297,26 +249,22 @@ async def install_packages_on_server(
 
 
 def notify_server_missing_packages(
-    session: Session | None,
-    session_id: str | None,
-    packages: list[str],
+    app_state: AppState, packages: list[str]
 ) -> None:
     """Send a missing-package alert for a server-side package.
 
     Uses isolated=True so the install button always appears regardless of
     whether the server is in a virtual environment.
     """
-    if session_id is None or session is None:
-        return
     from marimo._messaging.notification import MissingPackageAlertNotification
     from marimo._session.utils import send_message_to_consumer
 
     send_message_to_consumer(
-        session=session,
+        session=app_state.require_current_session(),
         operation=MissingPackageAlertNotification(
             packages=packages,
             isolated=True,
             source="server",
         ),
-        consumer_id=ConsumerId(session_id),
+        consumer_id=app_state.tab,
     )

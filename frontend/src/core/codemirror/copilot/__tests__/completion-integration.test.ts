@@ -12,15 +12,27 @@ import { cellId } from "@/__tests__/branded";
 import { initialNotebookState, notebookAtom } from "@/core/cells/cells";
 import { createCell } from "@/core/cells/types";
 import { defaultUserConfig } from "@/core/config/config-schema";
-import { API } from "@/core/network/api";
 import { store } from "@/core/state/jotai";
 import { languageAdapterState } from "../../language/extension";
 import { copilotBundle } from "../extension";
 import { CopilotLanguageServerClient } from "../language-server";
+import { MockExecutions } from "@/__mocks__/executions";
+import { store as pageStore } from "@/core/state/jotai";
 
 const fixture: { client?: CopilotLanguageServerClient } = vi.hoisted(
   () => ({}),
 );
+
+const mockInlineCompletion = vi.hoisted(() => vi.fn());
+
+vi.mock("@/core/network/holon", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/core/network/holon")>()),
+  callMarimo: async <T>(
+    call: (tools: {
+      ai_inline_completion: typeof mockInlineCompletion;
+    }) => Promise<T>,
+  ) => call({ ai_inline_completion: mockInlineCompletion }),
+}));
 
 vi.mock("../client", () => ({
   COPILOT_FILENAME: "/__marimo_copilot__.py",
@@ -41,6 +53,9 @@ vi.mock("../state", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state")>()),
   isCopilotEnabled: () => true,
 }));
+beforeEach(() => {
+  MockExecutions.seed(pageStore, []);
+});
 describe("Copilot editor integration", () => {
   let view: EditorView;
   let upstreamView: EditorView;
@@ -313,20 +328,19 @@ describe("Copilot editor integration", () => {
   });
 
   it("passes cancellation through to custom provider HTTP requests", async () => {
-    const result = Promise.withResolvers<string>();
-    const post = vi.spyOn(API, "post").mockReturnValue(result.promise);
+    const result = Promise.withResolvers<{ text: string }>();
+    mockInlineCompletion.mockReset().mockReturnValue(result.promise);
     useCustomEditor();
     type("n");
     await vi.advanceTimersByTimeAsync(150);
-    expect(post).toHaveBeenCalledExactlyOnceWith(
-      "/ai/inline_completion",
-      { prefix: "prin", suffix: "", language: "python" },
+    expect(mockInlineCompletion).toHaveBeenCalledExactlyOnceWith(
+      { prefix: "prin", suffix: "", language: "python", notebook_id: "n1" },
       { signal: expect.objectContaining({ aborted: false }) },
     );
-    const signal = post.mock.calls[0][2]?.signal;
+    const signal = mockInlineCompletion.mock.calls[0][1]?.signal;
     type("t");
     expect(signal?.aborted).toBe(true);
-    result.resolve("stale");
+    result.resolve({ text: "stale" });
     await vi.advanceTimersByTimeAsync(0);
     expect(view.dom.querySelector(".cm-inline-suggestion")).toBeNull();
   });
@@ -337,22 +351,22 @@ describe("Copilot editor integration", () => {
       const error = vi
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
-      const post = vi
-        .spyOn(API, "post")
+      mockInlineCompletion
+        .mockReset()
         .mockRejectedValueOnce(
           failure === "AbortError"
             ? new DOMException("aborted", "AbortError")
             : new Error("HTTP 503"),
         )
-        .mockResolvedValueOnce("(recovered)");
+        .mockResolvedValueOnce({ text: "(recovered)" });
       type("n");
       await vi.advanceTimersByTimeAsync(150);
-      expect(post).toHaveBeenCalledTimes(1);
+      expect(mockInlineCompletion).toHaveBeenCalledTimes(1);
       expect(view.dom.querySelector(".cm-inline-suggestion")).toBeNull();
       expect(error).toHaveBeenCalledTimes(failure === "AbortError" ? 0 : 1);
       type("t");
       await vi.advanceTimersByTimeAsync(150);
-      expect(post).toHaveBeenCalledTimes(2);
+      expect(mockInlineCompletion).toHaveBeenCalledTimes(2);
       expect(view.dom.querySelector(".cm-inline-suggestion")).toHaveTextContent(
         "(recovered)",
       );
@@ -363,7 +377,9 @@ describe("Copilot editor integration", () => {
     "does not call the custom provider for an %s",
     async (input) => {
       useCustomEditor();
-      const post = vi.spyOn(API, "post").mockResolvedValue("unexpected");
+      mockInlineCompletion
+        .mockReset()
+        .mockResolvedValue({ text: "unexpected" });
       view.dispatch({
         changes: {
           from: 0,
@@ -373,28 +389,28 @@ describe("Copilot editor integration", () => {
         selection: { anchor: 0 },
       });
       await vi.advanceTimersByTimeAsync(150);
-      expect(post).not.toHaveBeenCalled();
+      expect(mockInlineCompletion).not.toHaveBeenCalled();
       expect(view.dom.querySelector(".cm-inline-suggestion")).toBeNull();
     },
   );
 
   it("aborts custom provider HTTP work when its editor is destroyed", async () => {
     useCustomEditor();
-    const result = Promise.withResolvers<string>();
-    const post = vi.spyOn(API, "post").mockReturnValue(result.promise);
+    const result = Promise.withResolvers<{ text: string }>();
+    mockInlineCompletion.mockReset().mockReturnValue(result.promise);
     const error = vi
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     type("n");
     await vi.advanceTimersByTimeAsync(150);
-    expect(post).toHaveBeenCalledTimes(1);
-    const signal = post.mock.calls[0][2]?.signal;
+    expect(mockInlineCompletion).toHaveBeenCalledTimes(1);
+    const signal = mockInlineCompletion.mock.calls[0][1]?.signal;
     expect(signal?.aborted).toBe(false);
     view.destroy();
     expect(signal?.aborted).toBe(true);
     result.reject(new Error("connection closed after destruction"));
     await vi.advanceTimersByTimeAsync(150);
-    expect(post).toHaveBeenCalledTimes(1);
+    expect(mockInlineCompletion).toHaveBeenCalledTimes(1);
     expect(error).not.toHaveBeenCalled();
   });
 

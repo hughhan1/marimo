@@ -1,6 +1,5 @@
 /* Copyright 2026 Marimo. All rights reserved. */
 
-import type { NotebookId } from "@marimo-team/client/protocol";
 import { Deferred } from "@/utils/Deferred";
 import { Logger } from "@/utils/Logger";
 import { KnownQueryParams } from "../constants";
@@ -163,15 +162,17 @@ export class RuntimeManager {
   }
 
   /**
-   * The host API URL of a notebook, below which its operations are served.
+   * The server's MCP endpoint, which serves every tool and event.
    * Requests send auth in headers (see `headers()`), never in the URL.
    */
-  public getNotebookURL(notebookId: NotebookId): URL {
-    const url = this.formatHttpURL({
-      path: `/api/marimo/v1/notebooks/${encodeURIComponent(notebookId)}`,
-    });
-    url.searchParams.delete(KnownQueryParams.accessToken);
-    return url;
+  public getMcpURL(): URL {
+    if (this.config.mcpUrl) {
+      return new URL(this.config.mcpUrl, window.location.origin);
+    }
+    return new URL(
+      this.formatHttpURL({ path: "/mcp" }).pathname,
+      this.httpURL.origin,
+    );
   }
 
   /**

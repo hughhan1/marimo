@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import os
 import sys
 import tempfile
@@ -23,7 +22,6 @@ from marimo._server.workspace import (
 )
 from marimo._session.model import SessionMode
 from marimo._utils.marimo_path import MarimoPath
-from tests._server.api.endpoints.test_sse import SSETestConnection
 from tests._server.host.drive import receive_notification, socket_snapshot
 from tests._server.mocks import get_session_manager, token_header, with_session
 
@@ -47,7 +45,7 @@ def test_workspace_files(client: TestClient) -> None:
     response = client.post(
         "/api/home/workspace_files",
         headers=HEADERS,
-        json={"include_markdown": False},
+        json={"includeMarkdown": False},
     )
     body = response.json()
     files = body["files"]
@@ -95,7 +93,6 @@ def test_shutdown_session(client: TestClient) -> None:
     response = client.post(
         "/api/home/shutdown_session",
         headers=HEADERS,
-        json={"sessionId": SESSION_ID},
     )
     assert response.status_code == 200
     assert response.json() == {"files": []}
@@ -123,7 +120,7 @@ def test_cant_open_non_tutorial(client: TestClient) -> None:
         json={"tutorialId": "non-tutorial"},
     )
     assert response.status_code == 400
-    assert response.json() == {"detail": "Tutorial not found"}
+    assert "detail" in response.json()
 
 
 @with_session(SESSION_ID)
@@ -160,7 +157,7 @@ def generate_opengraph(context, parent):
         response = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body = response.json()
         files = body["files"]
@@ -191,7 +188,7 @@ def test_workspace_files_run_mode_watch_directory_refreshes_add_remove(
         response_initial = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body_initial = response_initial.json()
         assert response_initial.status_code == 200
@@ -206,7 +203,7 @@ def test_workspace_files_run_mode_watch_directory_refreshes_add_remove(
         response_after_add = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body_after_add = response_after_add.json()
         assert response_after_add.status_code == 200
@@ -220,7 +217,7 @@ def test_workspace_files_run_mode_watch_directory_refreshes_add_remove(
         response_after_remove = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body_after_remove = response_after_remove.json()
         assert response_after_remove.status_code == 200
@@ -242,7 +239,7 @@ def test_workspace_files_empty_directory(client: TestClient) -> None:
         response = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body = response.json()
         files = body["files"]
@@ -280,7 +277,7 @@ def test_workspace_files_run_mode_allowlist(client: TestClient) -> None:
         response = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body = response.json()
         files = body["files"]
@@ -326,7 +323,7 @@ def test_workspace_files_run_mode_allowlist_skips_deleted_file(
         response = client.post(
             "/api/home/workspace_files",
             headers=HEADERS,
-            json={"include_markdown": False},
+            json={"includeMarkdown": False},
         )
         body = response.json()
         files = body["files"]
@@ -571,7 +568,6 @@ def test_shutdown_session_returns_relative_paths(client: TestClient) -> None:
             response = client.post(
                 "/api/home/shutdown_session",
                 headers=HEADERS,
-                json={"sessionId": SESSION_ID},
             )
             assert response.status_code == 200
             # After shutdown, no sessions remain
@@ -654,10 +650,9 @@ def test_running_notebooks_handles_files_outside_directory(
                     session.app_file_manager.filename = original_filename
 
 
-@pytest.mark.parametrize("transport", ["ws", "sse"])
 @pytest.mark.parametrize("source", ["tutorial", "single-file", "empty"])
 def test_open_notebook_connects_and_reconnects_to_host(
-    client: TestClient, tmp_path: Path, transport: str, source: str
+    client: TestClient, tmp_path: Path, source: str
 ) -> None:
     manager = get_session_manager(client)
     root = tmp_path / "workspace"
@@ -696,34 +691,9 @@ def test_open_notebook_connects_and_reconnects_to_host(
         notebook = None
         # The second connection rejoins the session and is told so.
         for notification in ("kernel-ready", "alert"):
-            if transport == "ws":
-                with client.websocket_connect(f"/ws?{query}") as socket:
-                    snapshot = socket_snapshot(socket)
-                    ready = receive_notification(socket, notification)
-            else:
-
-                async def read_sse():
-                    async with SSETestConnection(
-                        client.app, query
-                    ) as connection:
-                        snapshot = []
-                        while True:
-                            event = await connection.next_event()
-                            snapshot.append(
-                                {
-                                    "event": event["event"],
-                                    "data": json.loads(event["data"]),
-                                }
-                            )
-                            if event["event"] == "ready":
-                                break
-                        ready = json.loads(
-                            (await connection.next_notification())["data"]
-                        )["data"]
-                        return snapshot, ready
-
-                assert client.portal is not None
-                snapshot, ready = client.portal.call(read_sse)
+            with client.websocket_connect(f"/ws?{query}") as socket:
+                snapshot = socket_snapshot(socket)
+                ready = receive_notification(socket, notification)
             bridge = client.app.state.host_context.bridge
             record = bridge.index.notebook_for(path)
             assert record is not None

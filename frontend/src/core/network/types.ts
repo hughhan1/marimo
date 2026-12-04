@@ -1,9 +1,12 @@
 /* Copyright 2026 Marimo. All rights reserved. */
-import type { components, paths } from "@marimo-team/marimo-api";
+import type { components } from "@marimo-team/marimo-api";
+import type { Inputs, Outputs, OutputTypes } from "#marimo-mcp";
 
 export type schemas = components["schemas"];
+/** A tool's arguments as the page passes them; the network layer names the notebook. */
+type ToolInput<K extends keyof Inputs> = Omit<Inputs[K], "notebook_id">;
 export type AiCompletionRequest = schemas["AiCompletionRequest"];
-export type BaseResponse = schemas["BaseResponse"];
+export type BaseResponse = Outputs["files_open"];
 export type CellConfig = schemas["CellConfig"];
 /**
  * The status of a cell.
@@ -13,22 +16,22 @@ export type CellConfig = schemas["CellConfig"];
  * idle: not running.
  * disabled-transitively: disabled because an ancestor was disabled.
  */
-export type CodeCompletionRequest = schemas["CodeCompletionRequest"];
-export type AutoExportAsIPYNBRequest = schemas["AutoExportAsIPYNBRequest"];
+export type CodeCompletionRequest = ToolInput<"kernel_code_autocomplete">;
+export type AutoExportAsIPYNBRequest = ToolInput<"export_auto_export_ipynb">;
 export type AutoExportAsMarkdownRequest =
-  schemas["AutoExportAsMarkdownRequest"];
-export type ExportAsHTMLRequest = schemas["ExportAsHTMLRequest"];
-export type ExportAsMarkdownRequest = schemas["ExportAsMarkdownRequest"];
+  ToolInput<"export_auto_export_markdown">;
+export type ExportAsHTMLRequest = ToolInput<"export_auto_export_html">;
+export type ExportAsMarkdownRequest = ToolInput<"export_markdown">;
 export type MarkdownExportFlavor = NonNullable<
   ExportAsMarkdownRequest["flavor"]
 >;
-export type ExportAsIPYNBRequest = schemas["ExportAsIPYNBRequest"];
-export type ExportAsScriptRequest = schemas["ExportAsScriptRequest"];
-export type ExportAsPDFRequest = schemas["ExportAsPDFRequest"];
-export type ExportAvailabilityResponse = schemas["ExportAvailabilityResponse"];
+export type ExportAsIPYNBRequest = ToolInput<"export_ipynb">;
+export type ExportAsScriptRequest = ToolInput<"export_script">;
+export type ExportAsPDFRequest = ToolInput<"export_pdf">;
+export type ExportAvailabilityResponse = Outputs["export_availability"];
 export type InstallExportRequirementsRequest =
-  schemas["InstallExportRequirementsRequest"];
-export type UpdateCellOutputsRequest = schemas["UpdateCellOutputsRequest"];
+  ToolInput<"export_requirements_install">;
+export type UpdateCellOutputsRequest = ToolInput<"export_update_cell_outputs">;
 
 export interface ExportedFile<T extends BlobPart = BlobPart> {
   contents: T;
@@ -36,70 +39,75 @@ export interface ExportedFile<T extends BlobPart = BlobPart> {
   mediaType: string;
 }
 
-export type FileCopyRequest = schemas["FileCopyRequest"];
-export type FileCopyResponse = schemas["FileCopyResponse"];
-export type FileCreateRequest = schemas["FileCreateRequest"];
-export type FileCreateResponse = schemas["FileCreateResponse"];
-export type FileDeleteRequest = schemas["FileDeleteRequest"];
-export type FileDeleteResponse = schemas["FileDeleteResponse"];
-export type FileDetailsRequest = schemas["FileDetailsRequest"];
-export type FileDetailsResponse = schemas["FileDetailsResponse"];
-export type FileInfo = schemas["FileInfo"];
-export type FileListRequest = schemas["FileListRequest"];
-export type FileListResponse = schemas["FileListResponse"];
-export type FileRoot = schemas["FileRoot"];
-export type FileRootsResponse = schemas["FileRootsResponse"];
-export type FileSearchRequest = schemas["FileSearchRequest"];
-export type FileSearchResponse = schemas["FileSearchResponse"];
-export type FileMoveRequest = schemas["FileMoveRequest"];
-export type FileMoveResponse = schemas["FileMoveResponse"];
-export type FileUpdateRequest = schemas["FileUpdateRequest"];
-export type FileUpdateResponse = schemas["FileUpdateResponse"];
-export type FormatCellsRequest = schemas["FormatCellsRequest"];
-export type FormatResponse = schemas["FormatResponse"];
-export type InvokeFunctionRequest = schemas["InvokeFunctionRequest"];
-export type ListSecretKeysResponse = schemas["ListSecretKeysResponse"];
-export type InstallPackagesRequest = schemas["InstallPackagesRequest"];
-export type AddPackageRequest = schemas["AddPackageRequest"];
-export type RemovePackageRequest = schemas["RemovePackageRequest"];
-export type ListPackagesResponse = schemas["ListPackagesResponse"];
-export type DependencyTreeResponse = schemas["DependencyTreeResponse"];
-export type DependencyTreeNode = schemas["DependencyTreeNode"];
+export type FileCopyRequest = ToolInput<"files_copy">;
+export type FileCopyResponse = Outputs["files_copy"];
+export type FileCreateRequest = ToolInput<"files_create">;
+export type FileCreateResponse = Outputs["files_create"];
+export type FileDeleteRequest = ToolInput<"files_delete">;
+export type FileDeleteResponse = Outputs["files_delete"];
+export type FileDetailsRequest = ToolInput<"files_file_details">;
+export type FileDetailsResponse = Outputs["files_file_details"];
+export type FileInfo = OutputTypes["files_copy"]["FileInfo"];
+export type FileListRequest = ToolInput<"files_list_files">;
+export type FileListResponse = Outputs["files_list_files"];
+export type FileRoot = OutputTypes["files_roots"]["FileRoot"];
+export type FileRootsResponse = Outputs["files_roots"];
+export type FileSearchRequest = ToolInput<"files_search">;
+export type FileSearchResponse = Outputs["files_search"];
+export type FileMoveRequest = ToolInput<"files_move">;
+export type FileMoveResponse = Outputs["files_move"];
+export type FileUpdateRequest = ToolInput<"files_update">;
+export type FileUpdateResponse = Outputs["files_update"];
+export type FormatCellsRequest = ToolInput<"kernel_format">;
+export type FormatResponse = Outputs["kernel_format"];
+export type InvokeFunctionRequest = ToolInput<"kernel_function_call">;
+export type InstallPackagesRequest =
+  ToolInput<"kernel_install_missing_packages">;
+export type AddPackageRequest = ToolInput<"packages_add">;
+export type RemovePackageRequest = ToolInput<"packages_remove">;
+export type ListPackagesResponse = Outputs["packages_list"];
+export type DependencyTreeResponse = Outputs["packages_tree"];
+export type DependencyTreeNode =
+  OutputTypes["packages_tree"]["DependencyTreeNode"];
 
-export type SandboxRequest = schemas["SandboxRequest"];
-export type SandboxResponse = schemas["SandboxResponse"];
-export type UpdateManifestRequest = schemas["UpdateManifestRequest"];
-export type SyncSandboxResponse = schemas["SyncSandboxResponse"];
-export type PackageOperationResponse = schemas["PackageOperationResponse"];
+export type SandboxRequest = ToolInput<"packages_sandbox">;
+export type SandboxResponse = Outputs["packages_manifest"];
+export type UpdateManifestRequest = ToolInput<"packages_manifest">;
+export type SyncSandboxResponse = Outputs["packages_sync"];
+export type PackageOperationResponse = Outputs["packages_add"];
+export type InstantiateNotebookRequest = ToolInput<"kernel_instantiate">;
 export type MarimoConfig = schemas["MarimoConfig"];
-export type MarimoFile = schemas["MarimoFile"];
-export type ListSecretKeysRequest = schemas["ListSecretKeysRequest"];
-export type CreateSecretRequest = schemas["CreateSecretRequest"];
+export type MarimoFile = Outputs["home_tutorial_open"];
+export type ListSecretKeysRequest = ToolInput<"secrets_keys">;
+export type ListSecretKeysResponse = {
+  keys: schemas["SecretKeysWithProvider"][];
+};
+export type CreateSecretRequest = ToolInput<"secrets_create">;
 export type PreviewDatasetColumnRequest =
-  schemas["PreviewDatasetColumnRequest"];
-export type PreviewSQLTableRequest = schemas["PreviewSQLTableRequest"];
-export type ListSQLTablesRequest = schemas["ListSQLTablesRequest"];
-export type ListSQLSchemasRequest = schemas["ListSQLSchemasRequest"];
+  ToolInput<"datasources_preview_column">;
+export type PreviewSQLTableRequest = ToolInput<"datasources_preview_sql_table">;
+export type ListSQLTablesRequest =
+  ToolInput<"datasources_preview_sql_table_list">;
+export type ListSQLSchemasRequest =
+  ToolInput<"datasources_preview_sql_schema_list">;
 export type ListDataSourceConnectionRequest =
-  schemas["ListDataSourceConnectionRequest"];
-export type DiscoverDataSourcesRequest = schemas["DiscoverDataSourcesRequest"];
-export type ValidateSQLRequest = schemas["ValidateSQLRequest"];
-export type DebugCellRequest = schemas["DebugCellRequest"];
-export type SetBreakpointsRequest = schemas["SetBreakpointsRequest"];
-export type ReadCodeResponse = schemas["ReadCodeResponse"];
-export type RecentFilesResponse = schemas["RecentFilesResponse"];
-export type RenameNotebookRequest = schemas["RenameNotebookRequest"];
-export type ExecuteScratchpadRequest = schemas["ExecuteScratchpadRequest"];
-export type SaveAppConfigurationRequest =
-  schemas["SaveAppConfigurationRequest"];
-export type SaveLayoutRequest = schemas["SaveLayoutRequest"];
-export type CopyNotebookRequest = schemas["CopyNotebookRequest"];
-export type SaveUserConfigurationRequest =
-  schemas["SaveUserConfigurationRequest"];
+  ToolInput<"datasources_preview_datasource_connection">;
+export type DiscoverDataSourcesRequest = ToolInput<"datasources_discover">;
+export type ValidateSQLRequest = ToolInput<"sql_validate">;
+export type DebugCellRequest = ToolInput<"kernel_pdb_pm">;
+export type SetBreakpointsRequest = ToolInput<"kernel_pdb_breakpoints">;
+export type ReadCodeResponse = Outputs["kernel_read_code"];
+export type RecentFilesResponse = Outputs["home_recent_files"];
+export type RenameNotebookRequest = ToolInput<"kernel_rename">;
+export type ExecuteScratchpadRequest = ToolInput<"kernel_scratchpad_run">;
+export type SaveAppConfigurationRequest = ToolInput<"kernel_save_app_config">;
+export type SaveLayoutRequest = ToolInput<"kernel_save_layout">;
+export type CopyNotebookRequest = ToolInput<"kernel_copy">;
+export type SaveUserConfigurationRequest = ToolInput<"kernel_save_user_config">;
 /**
  * Client-side shape for creating a file/directory/notebook. The HTTP
- * transport sends this as multipart/form-data; the WASM bridge base64-encodes
- * `file` internally and crosses the JS<->Py boundary as JSON.
+ * transport uploads `file` as the body of `/api/files/upload`; the WASM bridge
+ * base64-encodes it and crosses the JS<->Py boundary as JSON.
  */
 export interface FileCreateInput {
   path: string;
@@ -108,36 +116,36 @@ export interface FileCreateInput {
   file?: Blob;
 }
 export type UpdateUIElementRequest = schemas["UpdateUIElementRequest"];
-export type ModelRequest = schemas["ModelRequest"];
+export type ModelRequest = ToolInput<"kernel_set_model_value">;
 export type UpdateUserConfigRequest = schemas["UpdateUserConfigRequest"];
-export type ShutdownSessionRequest = schemas["ShutdownSessionRequest"];
-export type Snippet = schemas["Snippet"];
-export type SnippetSection = schemas["SnippetSection"];
-export type Snippets = schemas["Snippets"];
-export type SuccessResponse = schemas["SuccessResponse"];
+export type ShutdownSessionRequest = Inputs["home_shutdown_session"];
+export type Snippet = OutputTypes["documentation_snippets"]["Snippet"];
+export type SnippetSection =
+  OutputTypes["documentation_snippets"]["SnippetSection"];
+export type Snippets = Outputs["documentation_snippets"];
+export type SuccessResponse = Outputs["cache_clear"];
+export type PdbInputReplyRequest = ToolInput<"kernel_pdb_reply">;
 export type UpdateUIElementValuesRequest =
-  schemas["UpdateUIElementValuesRequest"];
-export type UsageResponse =
-  paths["/api/usage"]["get"]["responses"]["200"]["content"]["application/json"];
-export type EnvironmentInfo =
-  paths["/api/environment"]["get"]["responses"]["200"]["content"]["application/json"];
-export type WorkspaceFilesRequest = schemas["WorkspaceFilesRequest"];
-export type WorkspaceFilesResponse = schemas["WorkspaceFilesResponse"];
-export type RunningNotebooksResponse = schemas["RunningNotebooksResponse"];
-export type OpenTutorialRequest = schemas["OpenTutorialRequest"];
+  ToolInput<"kernel_set_ui_element_value">;
+export type UsageResponse = Outputs["usage"];
+export type EnvironmentInfo = Outputs["environment"];
+export type WorkspaceFilesRequest = ToolInput<"home_workspace_files">;
+export type WorkspaceFilesResponse = Outputs["home_workspace_files"];
+export type RunningNotebooksResponse = Outputs["home_running_notebooks"];
+export type OpenTutorialRequest = ToolInput<"home_tutorial_open">;
 export type TutorialId = OpenTutorialRequest["tutorialId"];
-export type InvokeAiToolRequest = schemas["InvokeAiToolRequest"];
-export type InvokeAiToolResponse = schemas["InvokeAiToolResponse"];
+export type InvokeAiToolRequest = ToolInput<"ai_invoke_tool">;
+export type InvokeAiToolResponse = Outputs["ai_invoke_tool"];
 export type ChatOptions = schemas["ChatOptions"];
-export type ClearCacheRequest = schemas["ClearCacheRequest"];
-export type GetCacheInfoRequest = schemas["GetCacheInfoRequest"];
-export type LspHealthResponse = schemas["LspHealthResponse"];
-export type LspRestartRequest = schemas["LspRestartRequest"];
-export type LspRestartResponse = schemas["LspRestartResponse"];
-export type LspServerHealth = schemas["LspServerHealth"];
+export type ClearCacheRequest = ToolInput<"cache_clear">;
+export type GetCacheInfoRequest = ToolInput<"cache_info">;
+export type LspHealthResponse = Outputs["lsp_health"];
+export type LspRestartRequest = ToolInput<"lsp_restart">;
+export type LspRestartResponse = Outputs["lsp_restart"];
+export type LspServerHealth = OutputTypes["lsp_health"]["LspServerHealth"];
 
-export type StorageListEntriesRequest = schemas["StorageListEntriesRequest"];
-export type StorageDownloadRequest = schemas["StorageDownloadRequest"];
+export type StorageListEntriesRequest = ToolInput<"storage_list_entries">;
+export type StorageDownloadRequest = ToolInput<"storage_download">;
 
 /**
  * Requests sent to the BE during run/edit mode.
@@ -184,7 +192,7 @@ export interface EditRequests {
   getUsageStats: () => Promise<UsageResponse>;
   getEnvironmentInfo: () => Promise<EnvironmentInfo>;
   // Debugger
-  sendPdbReply: (request: schemas["PdbInputReplyRequest"]) => Promise<null>;
+  sendPdbReply: (request: PdbInputReplyRequest) => Promise<null>;
   sendPdb: (request: DebugCellRequest) => Promise<null>;
   sendSetBreakpoints: (request: SetBreakpointsRequest) => Promise<null>;
   // File explorer requests

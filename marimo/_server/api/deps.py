@@ -10,7 +10,7 @@ from marimo._server.config import StarletteServerState
 from marimo._server.session_manager import SessionManager
 from marimo._server.tokens import SkewProtectionToken
 from marimo._session.model import SessionMode
-from marimo._types.ids import ConsumerId, SessionId, StableSessionId
+from marimo._types.ids import ConsumerId, SessionId
 from marimo._utils.http import HTTPException, HTTPStatus
 
 if TYPE_CHECKING:
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     from marimo._session import Session
 
 TAB_HEADER: Final = "Marimo-Session-Id"
-STABLE_SESSION_ID_HEADER: Final = "Marimo-Stable-Session-Id"
 _SESSION_ID: Final = "marimo.session_id"
 
 
@@ -173,17 +172,7 @@ class AppState(AppStateBase):
 
     def get_current_session_id(self) -> SessionId | None:
         """The session of the notebook the request names, if it names one."""
-        scoped = cast(SessionId | None, self.request.scope.get(_SESSION_ID))
-        if scoped is not None:
-            return scoped
-        stable_id = self.request.headers.get(STABLE_SESSION_ID_HEADER)
-        if stable_id:
-            session = self.session_manager.get_session_by_stable_id(
-                StableSessionId(stable_id)
-            )
-            if session is not None:
-                return self.session_manager.get_session_id(session)
-        return cast(SessionId | None, self.request.headers.get(TAB_HEADER))
+        return cast(SessionId | None, self.request.scope.get(_SESSION_ID))
 
     def require_current_session_id(self) -> SessionId:
         session_id = self.get_current_session_id()
@@ -210,49 +199,6 @@ class AppState(AppStateBase):
             raise HTTPException(
                 status_code=409,
                 detail="The notebook has no running session.",
-            )
-        return session
-
-    def require_current_session_with_stable_id(
-        self, *, allow_notebook_id: bool = False
-    ) -> Session:
-        """Resolve a session, optionally accepting notebook IDs for execution."""
-        stable_session_id = self.request.headers.get(STABLE_SESSION_ID_HEADER)
-        if stable_session_id is None:
-            return self.require_current_session()
-        if self.request.headers.get(TAB_HEADER) is not None:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST,
-                detail=(
-                    f"{STABLE_SESSION_ID_HEADER} cannot be combined with "
-                    "Marimo-Session-Id."
-                ),
-            )
-
-        context = self.host_context
-        if allow_notebook_id and context is not None:
-            record = context.bridge.host.notebooks.get(
-                protocol.NotebookId(stable_session_id)
-            )
-            if record is not None:
-                session = context.bridge.session_for_notebook(record.id)
-                if session is None:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="The notebook has no running session.",
-                    )
-                return session
-        return self.session_by_stable_id(stable_session_id)
-
-    def session_by_stable_id(self, stable_id: str) -> Session:
-        """Resolve a notebook's stable session ID."""
-        session = self.session_manager.get_session_by_stable_id(
-            StableSessionId(stable_id)
-        )
-        if session is None:
-            raise HTTPException(
-                status_code=HTTPStatus.NOT_FOUND,
-                detail=f"Invalid stable session id: {stable_id}",
             )
         return session
 
