@@ -1,348 +1,82 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/marimo-logotype-thick.svg">
-</p>
+# marimo over MCP
 
-<p align="center">
-  <em>A reactive Python notebook that's reproducible, git-friendly, and deployable as scripts or apps.</em>
-</p>
+A fork of [marimo](https://github.com/marimo-team/marimo) that unifies the editor's JSON endpoints, the Host Protocol, live kernel execution, and notebook event streams onto one stateless `/mcp` endpoint.
 
-<p align="center">
-  <a href="https://docs.marimo.io" target="_blank"><strong>Docs</strong></a> ·
-  <a href="https://marimo.io/discord?ref=readme" target="_blank"><strong>Discord</strong></a> ·
-  <a href="https://docs.marimo.io/examples/" target="_blank"><strong>Examples</strong></a> ·
-  <a href="https://marimo.io/gallery/" target="_blank"><strong>Gallery</strong></a> ·
-  <a href="https://www.youtube.com/@marimo-team/" target="_blank"><strong>YouTube</strong></a>
-</p>
+Open a notebook in the browser, point Claude Code, Codex, or any MCP client at `http://localhost:2718/mcp`, and pair on the live kernel without installing a separate `marimo pair` plugin or shell wrapper.
 
-<p align="center">
-  <b>English</b>
-  <b> | </b>
-  <a href="https://github.com/marimo-team/marimo/blob/main/README_Traditional_Chinese.md" target="_blank"><b>繁體中文</b></a>
-  <b> | </b>
-  <a href="https://github.com/marimo-team/marimo/blob/main/README_Chinese.md" target="_blank"><b>简体中文</b></a>
-  <b> | </b>
-  <a href="https://github.com/marimo-team/marimo/blob/main/README_Japanese.md" target="_blank"><b>日本語</b></a>
-  <b> | </b>
-  <a href="https://github.com/marimo-team/marimo/blob/main/README_Spanish.md" target="_blank"><b>Español</b></a>
-</p>
+![Claude Code pairing with a live marimo notebook over /mcp to build a linked jscatter plot and National Gallery of Art gallery, inspect a selected cluster, and zoom to Rothko and Picasso works](.github/demo.gif)
 
-<p align="center">
-  <a href="https://pypi.org/project/marimo/"><img src="https://img.shields.io/pypi/v/marimo?color=%2334D058&label=pypi"/></a>
-  <a href="https://anaconda.org/conda-forge/marimo"><img src="https://img.shields.io/conda/vn/conda-forge/marimo.svg"/></a>
-  <a href="https://marimo.io/discord?ref=readme"><img src="https://shields.io/discord/1059888774789730424" alt="discord"/></a>
-  <img alt="Pepy Total Downloads" src="https://img.shields.io/pepy/dt/marimo?label=pypi%20%7C%20downloads"/>
-  <img alt="Conda Downloads" src="https://img.shields.io/conda/d/conda-forge/marimo"/>
-  <a href="https://github.com/marimo-team/marimo/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/marimo"/></a>
-</p>
+[Watch full-resolution 1440x900 MP4 (.github/demo.mp4)](.github/demo.mp4)
 
-**marimo** is a reactive Python notebook: run a cell or interact with a UI
-element, and marimo automatically runs dependent cells (or <a href="#expensive-notebooks">marks them as stale</a>), keeping code and outputs
-consistent. marimo notebooks are stored as pure Python (with first-class SQL support), executable as scripts,
-and deployable as apps.
+## Architecture
 
-**Highlights**.
+Every JSON action goes through `/mcp`. The browser editor keeps marimo's existing `/ws` WebSocket and `/sse` fallback for kernel streaming, while agents and SDK clients share the same `/mcp` tools and event streams.
 
-- 🚀 **batteries-included:** replaces `jupyter`, `streamlit`, `jupytext`, `ipywidgets`, `papermill`, and more
-- ⚡️ **reactive**: run a cell, and marimo reactively [runs all dependent cells](https://docs.marimo.io/guides/reactivity.html) or <a href="#expensive-notebooks">marks them as stale</a>
-- 🖐️ **interactive:** [bind sliders, tables, plots, and more](https://docs.marimo.io/guides/interactivity.html) to Python — no callbacks required
-- 🐍 **git-friendly:** stored as `.py` files
-- 🛢️ **designed for data**: query dataframes, databases, warehouses, or lakehouses [with SQL](https://docs.marimo.io/guides/working_with_data/sql.html), filter and search [dataframes](https://docs.marimo.io/guides/working_with_data/dataframes.html)
-- 🤖 **AI-native**: [pair with AI agents](https://marimo.io/pair) like Claude Code, or use our editor's [built-in AI features](https://docs.marimo.io/guides/editor_features/ai_completion/)
-- 🔬 **reproducible:** [no hidden state](https://docs.marimo.io/guides/reactivity.html#no-hidden-state), deterministic execution, [built-in package management](https://docs.marimo.io/guides/package_management/)
-- 🏃 **executable:** [execute as a Python script](https://docs.marimo.io/guides/scripts.html), parameterized by CLI args
-- 🛜 **shareable**: [deploy as an interactive web app](https://docs.marimo.io/guides/apps.html) or [slides](https://docs.marimo.io/guides/apps.html#slides-layout), [run in the browser via WASM](https://docs.marimo.io/guides/wasm.html)
-- 🧩 **reusable:** [import functions and classes](https://docs.marimo.io/guides/reusing_functions/) from one notebook to another
-- 🧪 **testable:** [run pytest](https://docs.marimo.io/guides/testing/) on notebooks
-- ⌨️ **a modern editor**: [GitHub Copilot](https://docs.marimo.io/guides/editor_features/ai_completion.html#github-copilot), [AI assistants](https://docs.marimo.io/guides/editor_features/ai_completion.html), vim keybindings, variable explorer, and [more](https://docs.marimo.io/guides/editor_features/index.html)
-- 🧑‍💻 **use your favorite editor**: run in [VS Code/Cursor](https://marketplace.visualstudio.com/items?itemName=marimo-team.vscode-marimo) or [PyCharm](https://plugins.jetbrains.com/plugin/32416-marimo), or edit in neovim, Zed, [or any other text editor](https://docs.marimo.io/guides/editor_features/watching/)
-
-```python
-pip install marimo && marimo tutorial intro
+```mermaid
+flowchart LR
+  Agent["AI Client"] --> MCP["/mcp (tools, skills, MCP Events)"]
+  SDK["SDK Client (flong)"] --> MCP
+  Browser["Browser (flong)"] --> MCP
+  Browser --> WS["/ws + /sse (kernel runtime stream)"]
 ```
 
-_Get started instantly with [**mo**lab, our free online
-notebook](https://molab.marimo.io/notebooks). Or jump to the
-[quickstart](#quickstart) for a primer on our CLI._
+<details open>
+<summary><strong>Tool visibility via <a href="https://github.com/modelcontextprotocol/ext-apps">MCP Apps</a></strong></summary>
 
-## A reactive programming environment
+Editor-only actions set `_meta.ui.visibility: ["app"]`. The browser can call every editor endpoint over `/mcp` while AI clients only see model-facing tools.
 
-marimo guarantees your notebook code, outputs, and program state are consistent. This [solves many problems](https://docs.marimo.io/faq.html#faq-problems) associated with traditional notebooks like Jupyter.
+</details>
 
-**A reactive programming environment.**
-Run a cell and marimo _reacts_ by automatically running the cells that
-reference its variables, eliminating the error-prone task of manually
-re-running cells. Delete a cell and marimo scrubs its variables from program
-memory, eliminating hidden state.
+<details open>
+<summary><strong>Code mode</strong></summary>
 
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/reactive.gif" width="700px" />
+`kernel_execute` runs Python synchronously in the live kernel scratchpad with `marimo._code_mode`, letting agents inspect live variables and widget state and batch cell edits without touching the `.py` file on disk.
 
-<a name="expensive-notebooks"></a>
+</details>
 
-**Compatible with expensive notebooks.** marimo lets you [configure the runtime
-to be
-lazy](https://docs.marimo.io/guides/configuration/runtime_configuration.html),
-marking affected cells as stale instead of automatically running them. This
-gives you guarantees on program state while preventing accidental execution of
-expensive cells.
+<details open>
+<summary><strong><a href="https://github.com/modelcontextprotocol/ext-skills">Skills over MCP</a> (SEP-2640)</strong></summary>
 
-**Synchronized UI elements.** Interact with [UI
-elements](https://docs.marimo.io/guides/interactivity.html) like [sliders](https://docs.marimo.io/api/inputs/slider.html#slider),
-[dropdowns](https://docs.marimo.io/api/inputs/dropdown.html), [dataframe
-transformers](https://docs.marimo.io/api/inputs/dataframe.html), and [chat
-interfaces](https://docs.marimo.io/api/inputs/chat.html), and the cells that
-use them are automatically re-run with their latest values.
+The server exposes marimo's bundled `marimo-pair` skill (`skill://marimo-pair/SKILL.md` and its references) natively over `skills/list`, `skills/get`, and `resources/read`, alongside `initialize` instructions.
 
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/readme-ui.gif" width="700px" />
+</details>
 
-**Interactive dataframes.** [Page through, search, filter, and
-sort](https://docs.marimo.io/guides/working_with_data/dataframes.html)
-millions of rows blazingly fast, no code required.
+<details open>
+<summary><strong>Typed clients with <a href="https://github.com/holon-sh/flong">flong</a></strong></summary>
 
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/docs-df.gif" width="700px" />
+`flong` generates typed TypeScript, Python, and Go clients straight from `/mcp` tool schemas. Against a running marimo server:
 
-**Generate cells with data-aware AI.** Collaborate on marimo notebooks with
-your favorite agent, such as Claude Code, Codex, or OpenCode, using [marimo
-pair](https://docs.marimo.io/guides/generate_with_ai/marimo_pair/). Or,
-generate code [in the marimo editor with an AI
-assistant](https://docs.marimo.io/guides/editor_features/ai_completion/) that
-is highly specialized for working with data, with context about your variables
-in memory. Customize the system prompt, bring your own API keys, or use local
-models.
-
-**Query data with SQL.** Build [SQL](https://docs.marimo.io/guides/working_with_data/sql.html) queries
-that depend on Python values and execute them against dataframes, databases, lakehouses,
-CSVs, Google Sheets, or anything else using our built-in SQL engine, which
-returns the result as a Python dataframe.
-
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/readme-sql-cell.png" width="700px" />
-
-Your notebooks are still pure Python, even if they use SQL.
-
-**Dynamic markdown.** Use markdown parametrized by Python variables to tell
-dynamic stories that depend on Python data.
-
-**Built-in package management.** marimo has built-in support for all major
-package managers, letting you [install packages on import](https://docs.marimo.io/guides/editor_features/package_management.html). marimo can even
-[serialize package
-requirements](https://docs.marimo.io/guides/package_management/inlining_dependencies/)
-in notebook files, and auto install them in
-isolated venv sandboxes.
-
-**Deterministic execution order.** Notebooks are executed in a deterministic
-order, based on variable references instead of cells' positions on the page.
-Organize your notebooks to best fit the stories you'd like to tell.
-
-**Performant runtime.** marimo runs only those cells that need to be run by
-statically analyzing your code.
-
-**Batteries-included.** marimo comes with GitHub Copilot, AI assistants, Ruff
-code formatting, HTML export, fast code completion, a [VS Code
-extension](https://marketplace.visualstudio.com/items?itemName=marimo-team.vscode-marimo),
-a [PyCharm plugin](https://plugins.jetbrains.com/plugin/32416-marimo),
-an interactive dataframe viewer, and [many more](https://docs.marimo.io/guides/editor_features/index.html)
-quality-of-life features.
-
-## Quickstart
-
-_The [marimo concepts
-playlist](https://www.youtube.com/watch?v=3N6lInzq5MI&list=PLNJXGo8e1XT9jP7gPbRdm1XwloZVFvLEq)
-on our [YouTube channel](https://www.youtube.com/@marimo-team) gives an
-overview of many features._
-
-**Installation.** In a terminal, run
-
-```bash
-pip install marimo  # or conda install -c conda-forge marimo
-marimo tutorial intro
+```sh
+uvx --from flong==0.0.1.dev8 flong generate . -s marimo=http://localhost:2718/mcp
 ```
 
-To install with additional dependencies that unlock SQL cells, AI completion, and more,
-run
+Inside this repository, `make fe-codegen` runs `flong` at build time (via `uv run --isolated`, never in `pyproject.toml`) to regenerate marimo's own frontend client.
 
-```bash
-pip install "marimo[recommended]"
+</details>
+
+<details open>
+<summary><strong>Streams over <a href="https://github.com/modelcontextprotocol/experimental-ext-triggers-events/blob/main/docs/design-sketch-proposal.md">MCP Events</a></strong></summary>
+
+Host Protocol streams run over `/mcp`, implemented in `marimo/_server/host/streams.py`:
+
+- **`catalog` stream** (`cursor`, `kinds`): Tracks workspace and notebook inventory changes across the server.
+- **`notebook` stream** (`notebook_id`, `cursor`, `kinds`, `run_id`, `attachment_identity`, `attachment_kind`, `attachment_name`): Tracks cell edits, runs, outputs, and custom notebook events such as sending errors to an attached agent.
+
+When a client subscribes (`events/subscribe`) or polls (`events/poll`), the server subscribes and captures state in one event-loop turn so no updates are dropped between snapshot and live events.
+
+The browser editor's live kernel connection stays on marimo's upstream `/ws` WebSocket and `/sse` transport without changes.
+
+</details>
+
+## Quick start
+
+```sh
+make py && make fe
+claude mcp add --transport http marimo http://localhost:2718/mcp
+marimo edit notebook.py --no-token --port 2718
+claude
 ```
 
-**Create notebooks.**
+## Pull request stack
 
-Create or edit notebooks with
-
-```bash
-marimo edit
-```
-
-**Run apps.** Run your notebook as a web app, with Python
-code hidden and uneditable:
-
-```bash
-marimo run your_notebook.py
-```
-
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/docs-model-comparison.gif" style="border-radius: 8px" width="450px" />
-
-**Execute as scripts.** Execute a notebook as a script at the
-command line:
-
-```bash
-python your_notebook.py
-```
-
-**Automatically convert Jupyter notebooks.** Automatically convert Jupyter
-notebooks to marimo notebooks with the CLI
-
-```bash
-marimo convert your_notebook.ipynb > your_notebook.py
-```
-
-or use our [web interface](https://marimo.io/convert).
-
-**Tutorials.**
-List all tutorials:
-
-```bash
-marimo tutorial --help
-```
-
-**Share cloud-based notebooks.** Use
-[molab](https://molab.marimo.io/notebooks), a cloud-based marimo notebook
-service similar to Google Colab, to create and share notebook links.
-
-## Questions?
-
-See the [FAQ](https://docs.marimo.io/faq.html) at our docs.
-
-## Learn more
-
-marimo is easy to get started with, with lots of room for power users.
-For example, here's an embedding visualizer made in marimo
-([try the notebook live on molab!](https://molab.marimo.io/notebooks/nb_jJiFFtznAy4BxkrrZA1o9b/app?show-code=true)):
-
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/embedding.gif" width="700px" />
-
-Check out our [docs](https://docs.marimo.io),
-[usage examples](https://docs.marimo.io/examples/), and our [gallery](https://marimo.io/gallery) to learn more.
-
-<table border="0">
-  <tr>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/getting_started/key_concepts.html">
-        <img src="https://docs.marimo.io/_static/reactive.gif" style="max-height: 150px; width: auto; display: block" />
-      </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/api/inputs/index.html">
-        <img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/readme-ui.gif" style="max-height: 150px; width: auto; display: block" />
-      </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/guides/working_with_data/plotting.html">
-        <img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/docs-intro.gif" style="max-height: 150px; width: auto; display: block" />
-      </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/api/layouts/index.html">
-        <img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/outputs.gif" style="max-height: 150px; width: auto; display: block" />
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/getting_started/key_concepts.html"> Tutorial </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/api/inputs/index.html"> Inputs </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/guides/working_with_data/plotting.html"> Plots </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://docs.marimo.io/api/layouts/index.html"> Layout </a>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      <a target="_blank" href="https://molab.marimo.io/notebooks/nb_TWVGCgZZK4L8zj5ziUBNVL">
-        <img src="https://marimo.io/molab-shield.svg"/>
-      </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://molab.marimo.io/notebooks/nb_WuoXgs7mjg5yqrMxJXjRpF">
-        <img src="https://marimo.io/molab-shield.svg"/>
-      </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://molab.marimo.io/notebooks/nb_vXxD13t2RoMTLjC89qdn6c">
-        <img src="https://marimo.io/molab-shield.svg"/>
-      </a>
-    </td>
-    <td>
-      <a target="_blank" href="https://molab.marimo.io/notebooks/nb_XpXx8MX99dWAjn4k1b3xiU">
-        <img src="https://marimo.io/molab-shield.svg"/>
-      </a>
-    </td>
-  </tr>
-</table>
-
-## Contributing
-
-We appreciate all contributions! You don't need to be an expert to help out.
-Please see [CONTRIBUTING.md](https://github.com/marimo-team/marimo/blob/main/CONTRIBUTING.md) for more details on how to get
-started.
-
-> Questions? Reach out to us [on Discord](https://marimo.io/discord?ref=readme).
-
-## Community
-
-We're building a community. Come hang out with us!
-
-- 🌟 [Star us on GitHub](https://github.com/marimo-team/marimo)
-- 💬 [Chat with us on Discord](https://marimo.io/discord?ref=readme)
-- 📧 [Subscribe to our Newsletter](https://marimo.io/newsletter)
-- ☁️ [Join our Cloud Waitlist](https://marimo.io/cloud)
-- ✏️ [Start a GitHub Discussion](https://github.com/marimo-team/marimo/discussions)
-- 🦋 [Follow us on Bluesky](https://bsky.app/profile/marimo.io)
-- 🐦 [Follow us on Twitter](https://twitter.com/marimo_io)
-- 🎥 [Subscribe on YouTube](https://www.youtube.com/@marimo-team)
-- 🤖 [Follow us on Reddit](https://www.reddit.com/r/marimo_notebook)
-- 🕴️ [Follow us on LinkedIn](https://www.linkedin.com/company/marimo-io)
-
-**A NumFOCUS affiliated project.** marimo is a core part of the broader Python
-ecosystem and is a member of the NumFOCUS community, which includes projects
-such as NumPy, SciPy, and Matplotlib.
-
-<img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/numfocus_affiliated_project.png" height="40px" />
-
-
-## Inspiration ✨
-
-marimo is a **reinvention** of the Python notebook as a reproducible, interactive,
-and shareable Python program, instead of an error-prone JSON scratchpad.
-
-We believe that the tools we use shape the way we think — better tools, for
-better minds. With marimo, we hope to provide the Python community with a
-better programming environment to do research and communicate it; to experiment
-with code and share it; to learn computational science and teach it.
-
-Our inspiration comes from many places and projects, especially
-[Pluto.jl](https://github.com/fonsp/Pluto.jl),
-[ObservableHQ](https://observablehq.com/tutorials), and
-[Bret Victor's essays](http://worrydream.com/). marimo is part of
-a greater movement toward reactive dataflow programming. From
-[IPyflow](https://github.com/ipyflow/ipyflow), [streamlit](https://github.com/streamlit/streamlit),
-[TensorFlow](https://github.com/tensorflow/tensorflow),
-[PyTorch](https://github.com/pytorch/pytorch/tree/main),
-[JAX](https://github.com/google/jax), and
-[React](https://github.com/facebook/react), the ideas of functional,
-declarative, and reactive programming are transforming a broad range of tools
-for the better.
-
-Finally, we would like to acknowledge [Bennet
-Meyers](https://bmeyers.github.io/about/) and [David
-Chassin](https://www.chassin.org/about/) for believing in marimo from the very
-beginning: this work was supported in part by U.S. DOE Office of Critical
-Minerals and Energy Innovation (CMEI) Integrated Energy Systems Office (IESO),
-Agreement 34368.
-
-<p align="right">
-  <img src="https://raw.githubusercontent.com/marimo-team/marimo/main/docs/_static/marimo-logotype-horizontal.png" height="200px">
-</p>
+The changes in this fork correspond to https://github.com/hughhan1/marimo/stack/40.
