@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from ipaddress import IPv6Address, ip_address
 from urllib.parse import urlsplit
 
 from marimo._cli.pair.client import (
     AmbiguousNotebookError,
     NoNotebookError,
-    NotebookUnsupportedError,
     PairError,
     display_url,
     find_host,
@@ -17,16 +17,25 @@ from marimo._cli.pair.client import (
     resolve_host,
 )
 from marimo._cli.pair.discovery import list_running_notebooks
-from marimo._server.host import HOST_API_PATH
-from marimo._server.host.auth import is_loopback
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
 
 
 @dataclass(frozen=True)
 class ExecutionTarget:
     url: str
-    id: str
+    notebook_id: str
     token: str | None = field(repr=False)
-    notebook_id: str | None = None
 
 
 def resolve_inbox_target(selected: ExecutionTarget) -> ExecutionTarget:
@@ -34,7 +43,7 @@ def resolve_inbox_target(selected: ExecutionTarget) -> ExecutionTarget:
     url: str | None = selected.url
     host = find_host(selected.url)
     if host is None:
-        if selected.token is not None or not is_loopback(
+        if selected.token is not None or not _is_loopback(
             urlsplit(selected.url).hostname or ""
         ):
             return selected
@@ -48,7 +57,6 @@ def resolve_inbox_target(selected: ExecutionTarget) -> ExecutionTarget:
         url=url,
         session_id=selected.notebook_id,
         token=None,
-        require_notebook=True,
     )
 
 
@@ -58,12 +66,11 @@ def resolve_target(
     session_id: str | None,
     token: str | None,
     notebook_id: str | None = None,
-    require_notebook: bool = False,
 ) -> ExecutionTarget:
     selected_id = notebook_id if notebook_id is not None else session_id
     host = find_host(url) if url is not None and token is None else None
     if host is not None:
-        url = host.url.rstrip("/").removesuffix(HOST_API_PATH)
+        url = host.url
 
     if url is None or host is not None:
         listing = list_running_notebooks([host] if host is not None else None)
@@ -76,59 +83,31 @@ def resolve_target(
         ]
         if not found and listing.warnings:
             raise PairError(" ".join(listing.warnings))
-        # The catalog has no legacy session IDs. Execution with an explicit
-        # --session and URL defers that lookup to the selected server.
-        if (
-            not found
-            and host is not None
-            and session_id is not None
-            and not require_notebook
-        ):
-            assert url is not None
-            return ExecutionTarget(url, session_id, host.token)
-        _require_one([n.id for n in found], url, selected_id)
-        notebook = found[0]
-        selected_host = (
-            host if host is not None else resolve_host(notebook.url)
-        )
-        return ExecutionTarget(
-            notebook.url,
-            notebook.id,
-            token if token is not None else selected_host.token,
-            notebook.id,
-        )
+        # The catalog has no session IDs. An explicit --session and URL
+        # find the notebook in the selected server's sessions instead.
+        if found or host is None or session_id is None:
+            _require_one([n.id for n in found], url, selected_id)
+            notebook = found[0]
+            selected_host = (
+                host if host is not None else resolve_host(notebook.url)
+            )
+            return ExecutionTarget(
+                notebook.url,
+                notebook.id,
+                token if token is not None else selected_host.token,
+            )
+        token = host.token
 
-    return _session_target(
-        url, session_id, notebook_id, token, require_notebook=require_notebook
-    )
-
-
-def _session_target(
-    url: str,
-    session_id: str | None,
-    notebook_id: str | None,
-    token: str | None,
-    *,
-    require_notebook: bool = False,
-) -> ExecutionTarget:
-    selected_id = notebook_id if notebook_id is not None else session_id
+    assert url is not None
     sessions = list_sessions(url=url, token=token)
-    candidates = {
-        str(s["session_id"]): s
+    candidates = [
+        notebook_id
         for s in sessions.values()
-        if selected_id is None
-        or selected_id == s.get("notebook_id")
-        or session_id == s["session_id"]
-    }
-    _require_one(list(candidates), url, selected_id)
-    selected = next(iter(candidates.values()))
-    if require_notebook and selected.get("notebook_id") is None:
-        raise NotebookUnsupportedError(
-            "This server does not expose a host notebook ID. Upgrade marimo on the server."
-        )
-    return ExecutionTarget(
-        url, str(selected["session_id"]), token, selected.get("notebook_id")
-    )
+        if (notebook_id := s.get("notebook_id")) is not None
+        and selected_id in (None, notebook_id, s["session_id"])
+    ]
+    _require_one(candidates, url, selected_id)
+    return ExecutionTarget(url, candidates[0], token)
 
 
 def _require_one(

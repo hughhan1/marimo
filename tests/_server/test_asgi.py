@@ -13,7 +13,6 @@ from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from marimo._server.asgi import (
     ASGIAppBuilder,
@@ -21,7 +20,6 @@ from marimo._server.asgi import (
     _slash_redirect_url,
     create_asgi_app,
 )
-from marimo._server.host import HOST_API_PATH
 from tests._server.conftest import join_kernel_thread_tasks
 
 if TYPE_CHECKING:
@@ -72,9 +70,9 @@ class TestASGIAppBuilder(unittest.TestCase):
         sys.modules["__main__"] = self._saved_main
 
     def test_mounted_apps_have_independent_host_notebooks(self) -> None:
-        from tests._server.host.drive import socket_snapshot
-        from tests._server.host.test_editor_websocket import (
+        from tests._server.host.drive import (
             receive_notification,
+            socket_snapshot,
         )
 
         builder = create_asgi_app(quiet=True)
@@ -116,17 +114,6 @@ class TestASGIAppBuilder(unittest.TestCase):
                             for e in events
                             if e["event"] == "cell"
                         ] == [None]
-                    with pytest.raises(WebSocketDisconnect) as exc:
-                        with client.websocket_connect(
-                            f"/one{HOST_API_PATH}/notebooks/unknown/events/ws"
-                        ):
-                            pytest.fail(
-                                "Mounted app accepted a host connection"
-                            )
-                    assert exc.value.code == 1008
-                    assert (
-                        exc.value.reason == "Host API request rejected (404)"
-                    )
             finally:
                 assert client.portal is not None
                 for manager in managers:

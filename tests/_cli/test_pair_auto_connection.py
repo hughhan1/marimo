@@ -60,7 +60,7 @@ def setup(
     owner = ProcessHandle.capture(os.getpid())
     delivery = DeliveryTarget("codex", "conversation", "Codex", owner)
     selected = ExecutionTarget(
-        "http://localhost:2718", "nb-one", "private-token", "nb-one"
+        "http://localhost:2718", "nb-one", "private-token"
     )
     store = ConnectionStore(tmp_path / "connections-v1")
     adapter = Mock()
@@ -428,23 +428,6 @@ def test_explicit_connect_recovers_a_malformed_connection(
     assert setup.store.load(setup.identity) == result
 
 
-@pytest.mark.parametrize("known_notebook", [False, True])
-def test_connection_target_is_resolved_once(
-    setup: AutoConnectionSetup,
-    monkeypatch: pytest.MonkeyPatch,
-    known_notebook: bool,
-) -> None:
-    selected = (
-        setup.selected
-        if known_notebook
-        else replace(setup.selected, id="sess-one", notebook_id=None)
-    )
-    resolve = Mock(return_value=setup.selected)
-    monkeypatch.setattr(forwarder, "resolve_target", resolve)
-    assert ensure_connection(selected, setup.store, automatic=True) is not None
-    assert resolve.call_count == (0 if known_notebook else 1)
-
-
 def test_automatic_connection_reaches_the_backend_behind_a_proxy(
     setup: AutoConnectionSetup,
     monkeypatch: pytest.MonkeyPatch,
@@ -466,17 +449,15 @@ def test_automatic_connection_reaches_the_backend_behind_a_proxy(
     monkeypatch.setattr(
         target,
         "resolve_host",
-        lambda _: HostEndpoint(f"{backend}/api/marimo/v1", "host-token"),
+        lambda _: HostEndpoint(backend, "host-token"),
     )
     monkeypatch.setattr(
         forwarder, "resolve_inbox_target", target.resolve_inbox_target
     )
-    proxied = ExecutionTarget(
-        "http://localhost:3000", "sess-one", None, "nb-one"
-    )
+    proxied = ExecutionTarget("http://localhost:3000", "nb-one", None)
     assert ensure_connection(proxied, setup.store, automatic=True) is not None
     config = setup.start.call_args.args[0]
-    assert config.url == f"{backend}/api/marimo/v1"
+    assert config.url == backend
     assert config.token == "host-token"
 
 
@@ -484,7 +465,7 @@ def test_connection_resolution_cannot_change_notebooks(
     setup: AutoConnectionSetup,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    other = replace(setup.selected, id="nb-other", notebook_id="nb-other")
+    other = replace(setup.selected, notebook_id="nb-other")
     monkeypatch.setattr(forwarder, "resolve_inbox_target", lambda _: other)
     with pytest.raises(PairInputError, match="notebook changed"):
         ensure_connection(setup.selected, setup.store, automatic=True)

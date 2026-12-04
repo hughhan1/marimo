@@ -26,8 +26,7 @@ from marimo._cli.pair.client import (
     PairInputError,
     SSEEvent,
     StaleNotebookError,
-    host_api_url,
-    iter_sse,
+    iter_events,
     open_events,
     pump_events,
 )
@@ -103,7 +102,6 @@ def ensure_connection(
             url=selected.url,
             session_id=selected.id,
             token=selected.token,
-            require_notebook=True,
         )
     assert selected.notebook_id is not None
     notebook = selected.notebook_id
@@ -140,7 +138,7 @@ def ensure_connection(
                 "The harness conversation changed during connection setup."
             )
         config = ForwarderConfig(
-            host_api_url(selected.url),
+            selected.url,
             notebook,
             identity,
             selected.token,
@@ -256,16 +254,21 @@ def _read_stream(
     def events() -> Iterator[SSEEvent]:
         response = open_events(
             url=config.url,
-            notebook=config.notebook,
+            name="notebook",
+            arguments={
+                "notebook_id": config.notebook,
+                "kinds": ["custom", "attachment"],
+                "attachment_identity": config.identity,
+                "attachment_kind": "agent",
+                "attachment_name": config.target.label,
+                **({} if cursor is None else {"cursor": cursor}),
+            },
             token=config.token,
-            identity=config.identity,
-            cursor=cursor,
-            name=config.target.label,
         )
         responses.append(response)
         try:
             if not stopped.is_set():
-                yield from iter_sse(response)
+                yield from iter_events(response)
         finally:
             response.close()
 

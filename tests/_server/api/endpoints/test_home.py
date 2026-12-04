@@ -24,8 +24,7 @@ from marimo._server.workspace import (
 from marimo._session.model import SessionMode
 from marimo._utils.marimo_path import MarimoPath
 from tests._server.api.endpoints.test_sse import SSETestConnection
-from tests._server.host.drive import socket_snapshot
-from tests._server.host.test_editor_websocket import receive_notification
+from tests._server.host.drive import receive_notification, socket_snapshot
 from tests._server.mocks import get_session_manager, token_header, with_session
 
 if TYPE_CHECKING:

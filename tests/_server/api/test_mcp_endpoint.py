@@ -49,9 +49,8 @@ def _rpc(
     params = payload.setdefault("params", {})
     params.setdefault("_meta", request_meta())
     sent = {
-        **HEADERS,
+        **(HEADERS if headers is None else headers),
         **request_headers(payload["method"], params.get("name")),
-        **(headers or {}),
     }
     response = client.post("/mcp", json=payload, headers=sent)
     assert response.status_code == status, response.text
@@ -64,9 +63,11 @@ def test_discover_and_list_agent_tools(client: TestClient) -> None:
     )["result"]
     assert discover["supportedVersions"] == ["2026-07-28"]
 
-    tools = _rpc(client, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})[
-        "result"
-    ]["tools"]
+    tools = _rpc(
+        client,
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        headers={"Authorization": "Bearer fake-token"},
+    )["result"]["tools"]
     names = {tool["name"] for tool in tools}
     expected = ASSISTANT_TOOLS | HOST_TOOLS.keys() | {"kernel_execute"}
     assert names == expected

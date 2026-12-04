@@ -1,7 +1,8 @@
 # Copyright 2026 Marimo. All rights reserved.
-"""ASGI test requests with incremental access to event streams.
+"""ASGI test requests to the server's tools and events at its `/mcp`.
 
-Direct ASGI requests let tests read events while a response remains open.
+Direct ASGI requests let tests read a subscription's events while its
+response remains open.
 """
 
 from __future__ import annotations
@@ -10,35 +11,28 @@ import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
-from marimo._server.host import HOST_API_PATH
+import msgspec
+
+from marimo._server.host.tools import HOST_TOOLS as TOOLS
+from tests.mcp_request import (
+    Called,
+    called,
+    request_headers,
+    stream_headers,
+    stream_payload,
+    tool_payload,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, MutableMapping
 
     from starlette.applications import Starlette
     from starlette.testclient import WebSocketTestSession
-    from starlette.types import ASGIApp, Receive, Scope, Send
 
     from marimo._core.host import Host
 
-PORT = 1234
-"""Server port used to validate the request's Host header."""
-
-AUTHORITY = f"127.0.0.1:{PORT}"
-LOOPBACK = ("127.0.0.1", 50000)
-
-
-def with_client_address(
-    app: ASGIApp, address: tuple[str, int] = LOOPBACK
-) -> ASGIApp:
-    """Set the peer address without requiring Starlette's newer `client` option."""
-
-    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket"):
-            scope = {**scope, "client": address}
-        await app(scope, receive, send)
-
-    return wrapped
+TOKEN = "fake-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
 def position(host: Host, cursor: str) -> int:
@@ -49,10 +43,12 @@ def position(host: Host, cursor: str) -> int:
 
 
 def socket_snapshot(websocket: WebSocketTestSession) -> list[dict[str, Any]]:
-    """Read the opening snapshot or replay, including its ready boundary."""
+    """Read the state a page holds at `ready`: from the last `reset`."""
     events = []
     while True:
         event = websocket.receive_json()
+        if event["event"] == "reset":
+            events.clear()
         events.append(event)
         if event["event"] == "ready":
             assert event["data"] == {}
@@ -60,78 +56,87 @@ def socket_snapshot(websocket: WebSocketTestSession) -> list[dict[str, Any]]:
             return events
 
 
+def receive_notification(
+    websocket: WebSocketTestSession, op: str
+) -> dict[str, Any]:
+    while True:
+        event = websocket.receive_json()
+        assert "op" not in event
+        if event["event"] == "marimo" and event["data"]["marimo"]["op"] == op:
+            return event["data"]["marimo"]
+
+
 class Response:
+    """A response, and the protocol's events if it carries a subscription."""
+
     def __init__(self) -> None:
         self.status = 0
         self.headers: dict[str, str] = {}
         self.records: list[dict[str, Any]] = []
+        """The events received, each `{event, id?, data}`."""
+        self.ended: dict[str, Any] | None = None
+        """The error the host ended the subscription with."""
+        self.cursor: str | None = None
+        """The MCP Events cursor a client resumes the subscription from."""
         self.body = b""
         self.changed = asyncio.Event()
         self._buffer = ""
 
     def feed(self, chunk: bytes) -> None:
         self.body += chunk
-        self._buffer += chunk.decode()
+        self._buffer = (self._buffer + chunk.decode()).replace("\r\n", "\n")
         while "\n\n" in self._buffer:
             raw, self._buffer = self._buffer.split("\n\n", 1)
-            self.records.append(parse(raw))
+            message = _message(raw)
+            self.cursor = message.get("params", {}).get("cursor", self.cursor)
+            if message.get("method") == "notifications/events/event":
+                self.records.append(message["params"]["data"])
+            elif message.get("method") == "notifications/events/terminated":
+                self.ended = message["params"]["error"]
         self.changed.set()
 
     def json(self) -> Any:
         return json.loads(self.body)
 
     def names(self) -> list[str]:
-        return [r["event"] for r in self.records if "event" in r]
+        return [r["event"] for r in self.records]
 
 
-def parse(raw: str) -> dict[str, Any]:
-    record: dict[str, Any] = {}
-    for line in raw.split("\n"):
-        if line.startswith(":"):
-            record["comment"] = line[1:].strip()
-        elif ":" in line:
-            field, _, value = line.partition(":")
-            record[field] = value.strip()
-    if "data" in record:
-        record["data"] = json.loads(record["data"])
-    return record
+def _message(record: str) -> dict[str, Any]:
+    """The JSON-RPC message a server-sent record carries, if any."""
+    for line in record.split("\n"):
+        if line.startswith("data:"):
+            message: dict[str, Any] = json.loads(line.removeprefix("data:"))
+            return message
+    return {}
 
 
 def request(
     app: Starlette,
-    method: str,
-    path: str,
     *,
     headers: dict[str, str] | None = None,
     body: bytes = b"",
     query: str = "",
-    client: tuple[str, int] = LOOPBACK,
-    host: str = AUTHORITY,
 ) -> tuple[Response, asyncio.Task[None], Callable[[], None]]:
-    """Return the response, request task, and disconnect callback.
-
-    `path` is relative to the host API's prefix.
-    """
+    """Post to `/mcp`; return the response, request task, and disconnect callback."""
+    headers = dict(headers or {})
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
-        "method": method,
+        "method": "POST",
         "scheme": "http",
-        "path": HOST_API_PATH + path,
-        "raw_path": (HOST_API_PATH + path).encode(),
+        "path": "/mcp",
+        "raw_path": b"/mcp",
         "query_string": query.encode(),
         "root_path": "",
         "headers": [
-            (b"host", host.encode()),
+            (b"host", b"127.0.0.1:1234"),
             (b"content-type", b"application/json"),
-            *(
-                (k.lower().encode(), v.encode())
-                for k, v in (headers or {}).items()
-            ),
+            *((k.lower().encode(), v.encode()) for k, v in headers.items()),
         ],
-        "client": client,
-        "server": ("127.0.0.1", PORT),
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 1234),
         "state": {},
     }
     response = Response()
@@ -161,17 +166,83 @@ def request(
 
 
 async def finished(
-    app: Starlette,
-    method: str,
-    path: str,
-    *,
-    timeout: float = 5,
-    **kwargs: Any,
+    app: Starlette, *, timeout: float = 5, **kwargs: Any
 ) -> Response:
     """Await a complete response to a non-streaming request."""
-    response, task, _ = request(app, method, path, **kwargs)
+    response, task, _ = request(app, **kwargs)
     await asyncio.wait_for(task, timeout)
     return response
+
+
+async def call(
+    app: Starlette,
+    name: str,
+    /,
+    *,
+    headers: dict[str, str] = AUTH,
+    query: str = "",
+    timeout: float = 5,
+    **arguments: Any,
+) -> Called:
+    """Call a tool, as a client does.
+
+    A success's result must be what the tool declares, as a generated client
+    checks before handing it on.
+    """
+    response = await finished(
+        app,
+        headers={**request_headers("tools/call", name), **headers},
+        body=json.dumps(tool_payload(name, arguments)).encode(),
+        query=query,
+        timeout=timeout,
+    )
+    result = called(response.body)
+    if result.ok and (kind := TOOLS[name].result) is not None:
+        msgspec.convert(result.data, kind)
+    return result
+
+
+def subscribe(
+    app: Starlette,
+    name: str,
+    /,
+    *,
+    headers: dict[str, str] = AUTH,
+    resume: str | None = None,
+    **arguments: Any,
+) -> tuple[Response, asyncio.Task[None], Callable[[], None]]:
+    """Subscribe to the host's event `name`, as a client does.
+
+    `resume` is the MCP Events cursor a client resumes from. Returns what
+    `request` does; the response's records are the events.
+    """
+    return request(
+        app,
+        headers={**stream_headers(name), **headers},
+        body=json.dumps(stream_payload(name, arguments, resume)).encode(),
+    )
+
+
+async def refused(app: Starlette, name: str, /, **kwargs: Any) -> Any:
+    """What refuses a subscription before it starts.
+
+    The host's refusal is its problem, which the transport's JSON-RPC error
+    carries as data. A subscription refused before the transport, such as
+    one without the host's token, fails with the response's own problem,
+    and one the transport refuses with its error alone.
+    """
+    response, task, _ = subscribe(app, name, **kwargs)
+    await asyncio.wait_for(task, 5)
+    error = called(response.body).problem
+    problem = (
+        (error.get("data") or {}).get("problem") if "code" in error else None
+    )
+    if problem is None:
+        return error
+    assert error["message"] == problem["title"]
+    assert error["data"]["status"] == problem["status"]
+    assert error["code"] != -32001
+    return problem
 
 
 async def wait_for(

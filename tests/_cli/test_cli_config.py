@@ -88,7 +88,7 @@ def test_config_show_environment_source_names() -> None:
             ConfigLayer(
                 {
                     "runtime": {"output_max_bytes": 1000},
-                    "server": {"transport": "sse"},
+                    "server": {"browser": "firefox"},
                 },
                 "env_var",
             )
@@ -99,7 +99,7 @@ def test_config_show_environment_source_names() -> None:
 output_max_bytes = 1000 # env var: MARIMO_RUNTIME_OUTPUT_MAX_BYTES
 
 [server]
-transport = "sse" # env var: MARIMO_SERVER_TRANSPORT""")
+browser = "firefox" # env var: MARIMO_SERVER_BROWSER""")
 
 
 @pytest.mark.parametrize("provider", ["open_ai", "custom_providers.smoke"])

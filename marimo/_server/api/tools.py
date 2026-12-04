@@ -378,6 +378,38 @@ def load_editor_tools() -> None:
             notebook="optional",
             model_visible=True,
         )
+    if "sessions" not in TOOLS:
+        from starlette.authentication import requires
+
+        from marimo._server.api.endpoints.health import SessionInfo
+
+        @requires("edit")
+        async def _list_sessions(
+            *, request: Request
+        ) -> dict[str, SessionInfo]:
+            """List active session IDs and their notebook paths."""
+            state = AppState(request)
+            return {
+                session_id: SessionInfo(
+                    session_id=session.stable_id,
+                    notebook_id=(
+                        notebook.id
+                        if (notebook := state.notebook_for_session(session))
+                        is not None
+                        else None
+                    ),
+                    filename=session.app_file_manager.filename,
+                    path=session.app_file_manager.path,
+                )
+                for session_id, session in state.session_manager.sessions.items()
+            }
+
+        TOOLS["sessions"] = Tool(
+            _list_sessions,
+            None,
+            dict[str, SessionInfo],
+            _doc(_list_sessions),
+        )
 
 
 @cache

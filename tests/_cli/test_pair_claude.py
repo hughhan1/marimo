@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import socket
 import sys
-import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
@@ -15,12 +13,10 @@ import msgspec
 import pytest
 
 from marimo._cli.pair.client import PairError, PairInputError
-from marimo._cli.pair.connection import ConnectionStore, connection_identity
 from marimo._cli.pair.delivery import DeliveryTarget, ProcessHandle
-from marimo._cli.pair.forwarder import ForwarderConfig, start_forwarder
+from marimo._cli.pair.forwarder import ForwarderConfig
 from marimo._cli.pair.harnesses import detect_target, harness_for
 from marimo._cli.pair.harnesses.claude import ClaudeHarness
-from tests._cli._pair_server import emit_agent_message, pair_test_server
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -206,62 +202,3 @@ def test_liveness_tracks_socket_and_process(
     assert not harness.open_inbox(
         DeliveryTarget("claude", address, "Claude Code", owner)
     ).alive()
-
-
-def test_detached_forwarder_delivers_to_claude_socket(
-    inbox: tuple[str, socket.socket],
-    tmp_path: Path,
-) -> None:
-    from marimo._cli.pair.client import resolve_host
-
-    address, listener = inbox
-    received: queue.Queue[list[dict[str, object]]] = queue.Queue()
-
-    def read() -> None:
-        listener.settimeout(10)
-        with listener.accept()[0] as connection:
-            connection.settimeout(10)
-            with connection.makefile("rb") as reader:
-                received.put([json.loads(line) for line in reader])
-
-    with pair_test_server(tmp_path) as server:
-        host = resolve_host(server.url)
-        target = DeliveryTarget(
-            "claude",
-            address,
-            "Claude Code",
-            ProcessHandle.capture(os.getpid()),
-            "private-inbox-token",
-        )
-        config = ForwarderConfig(
-            host.url,
-            server.notebook_id,
-            connection_identity(server.notebook_id, "claude", address),
-            host.token,
-            target,
-        )
-        store = ConnectionStore(tmp_path / "connections")
-        record = start_forwarder(config, store)
-        thread = threading.Thread(target=read, daemon=True)
-        thread.start()
-        try:
-            message = {"error": "Claude socket delivery 🐍"}
-            emit_agent_message(host, server.notebook_id, message)
-            frames = received.get(timeout=10)
-            assert frames[0] == {
-                "type": "auth",
-                "token": "private-inbox-token",
-            }
-            assert frames[1]["type"] == "user"
-            body = frames[1]["message"]
-            assert isinstance(body, dict)
-            assert body["role"] == "user"
-            assert "Claude socket delivery" in body["content"]
-            assert all(
-                "private-inbox-token" not in path.read_text()
-                for path in tmp_path.rglob("*.json")
-            )
-        finally:
-            record.forwarder.stop()
-            store.remove(record)
-            thread.join(timeout=1)

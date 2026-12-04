@@ -30,8 +30,8 @@ from marimo._runtime.commands import HTTPRequest
 from marimo._server.api.auth import bearer_matches
 from marimo._server.api.deps import AppState
 from marimo._server.api.utils import tab_capabilities
+from marimo._server.host.api import ServerContext
 from marimo._server.host.context import host_context
-from marimo._server.host.notebook_api import ServerContext
 
 if TYPE_CHECKING:
     from starlette.requests import Request

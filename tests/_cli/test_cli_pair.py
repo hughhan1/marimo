@@ -33,23 +33,17 @@ TEST_URL = "https://localhost:8000?auth=tok123"
 
 @pytest.fixture(autouse=True)
 def _isolate_pair_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        commands, "ensure_connection", lambda *_args, **_kwargs: None
-    )
-
     def resolve(
         *,
         url: str | None,
         session_id: str | None,
         notebook_id: str | None,
         token: str | None,
-        require_notebook: bool = False,
     ) -> ExecutionTarget:
-        del require_notebook
         assert url is not None
         selected_id = notebook_id or session_id
         assert selected_id is not None
-        return ExecutionTarget(url, selected_id, token, selected_id)
+        return ExecutionTarget(url, selected_id, token)
 
     monkeypatch.setattr(commands, "resolve_target", resolve)
     monkeypatch.delenv("MARIMO_TOKEN", raising=False)
@@ -187,8 +181,6 @@ Options:
   -f, --file, --code-file PATH  Read Python from a UTF-8 file, or from stdin
                                 when PATH is '-'. Supply exactly one input
                                 option.
-  --stream                      Write stdout and stderr as they arrive. Default:
-                                print one JSON result.
   -h, --help                    Show this message and exit.
 """)
 
@@ -366,9 +358,7 @@ Options:
         assert result.exit_code == 2
         assert "error: could not read the code file" in result.output
 
-    def test_execute_success_and_default_streaming(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_execute_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[dict[str, Any]] = []
 
         def fake_execute(**kwargs: Any) -> ExecutionResult:
@@ -397,10 +387,9 @@ Options:
 
         assert result.exit_code == 0
         assert calls[0]["url"] == TEST_URL
-        assert calls[0]["session_id"] == "s_ab12cd"
+        assert calls[0]["notebook_id"] == "s_ab12cd"
         assert calls[0]["code"] == "print(1)"
         assert calls[0]["token"] is None
-        assert calls[0]["stream"] is False
         assert json.loads(result.output) == {
             "success": True,
             "outcome": "succeeded",
@@ -537,7 +526,7 @@ Options:
         assert "--notebook 's'\"'\"'1'" in payload["next"]
         assert "ctx.cells['a\"b']" in payload["next"]
 
-    def test_execute_stream_failure_prints_next_lines(
+    def test_execute_stale_notebook_has_list_next(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def fail_execute(**kwargs: Any) -> ExecutionResult:
@@ -554,19 +543,18 @@ Options:
                 "http://one",
                 "--notebook",
                 "s_old",
-                "--stream",
                 "-c",
                 "print(1)",
             ],
         )
 
         assert result.exit_code == 2
-        assert result.stdout == ""
-        assert result.stderr == (
-            "error: No notebook s_old on http://one. "
-            "Run pair list to find the current notebook.\n"
-            "  next: marimo pair list --url http://one\n"
+        payload = json.loads(result.output)
+        assert payload["error"] == (
+            "No notebook s_old on http://one. "
+            "Run pair list to find the current notebook."
         )
+        assert payload["next"] == "marimo pair list --url http://one"
 
     def test_execute_auth_failure_has_token_next(
         self, monkeypatch: pytest.MonkeyPatch
@@ -709,7 +697,7 @@ Options:
         assert result.exit_code == 1
         assert result.stderr == "Interrupted.\n"
 
-    def test_execute_no_stream_and_token_file(
+    def test_execute_token_file(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         token_file = tmp_path / "token.txt"
@@ -741,7 +729,6 @@ Options:
                 "s_ab12cd",
                 "--token-file",
                 str(token_file),
-                "--stream",
                 "-c",
                 "print(1)",
             ],
@@ -750,8 +737,7 @@ Options:
         assert result.exit_code == 0
         assert token_calls == [token_file]
         assert execute_calls[0]["token"] == "secret"
-        assert execute_calls[0]["stream"] is True
-        assert result.output == ""
+        assert json.loads(result.output)["success"] is True
 
     def test_execute_resolves_one_session_when_omitted(
         self, monkeypatch: pytest.MonkeyPatch
@@ -761,7 +747,7 @@ Options:
 
         def fake_resolve(**kwargs: Any) -> ExecutionTarget:
             resolve_calls.append(kwargs)
-            return ExecutionTarget("http://one", "sess-one", None, "s_one")
+            return ExecutionTarget("http://one", "nb-one", None)
 
         def fake_execute(**kwargs: Any) -> ExecutionResult:
             execute_calls.append(kwargs)
@@ -787,13 +773,12 @@ Options:
         assert resolve_calls == [
             {
                 "url": "http://one",
-                "require_notebook": False,
                 "token": None,
                 "session_id": None,
                 "notebook_id": None,
             }
         ]
-        assert execute_calls[0]["session_id"] == "sess-one"
+        assert execute_calls[0]["notebook_id"] == "nb-one"
 
     def test_execute_rejects_two_code_inputs(
         self, monkeypatch: pytest.MonkeyPatch
@@ -939,10 +924,15 @@ class TestPairDocs:
         result = _runner.invoke(cli_main, ["pair", "docs", "--help"])
 
         assert result.exit_code == 0
-        assert "Usage: main pair docs [OPTIONS] [TOPIC]" in result.output
-        assert "Read notebook guidance on demand." in result.output
-        assert "-h, --help  Show this message and exit." in result.output
-        assert result.output.partition("Available topics:\n")[2] == snapshot("""\
+        assert result.output == snapshot("""\
+Usage: main pair docs [OPTIONS] [TOPIC]
+
+  Read notebook guidance on demand.
+
+Options:
+  -h, --help  Show this message and exit.
+
+Available topics:
   gotchas                Gotchas
   notebook-improvements  Notebook Improvements
   rich-representations   Rich Representations
@@ -1472,9 +1462,7 @@ def test_execute_credential_precedence(
 
     def resolve(**kwargs: Any) -> ExecutionTarget:
         calls.append(kwargs)
-        return ExecutionTarget(
-            "http://one", "nb-one", kwargs["token"], "nb-one"
-        )
+        return ExecutionTarget("http://one", "nb-one", kwargs["token"])
 
     monkeypatch.setattr(commands, "resolve_target", resolve)
     monkeypatch.setattr(
@@ -1490,7 +1478,6 @@ def test_execute_credential_precedence(
     assert calls == [
         {
             "url": None,
-            "require_notebook": False,
             "session_id": "nb-one",
             "notebook_id": None,
             "token": {

@@ -128,6 +128,12 @@ class FakeManager:
     def resolve_file_key(self, file_key: str) -> str | None:
         return self.workspace.resolve(file_key)
 
+    def get_session_id(self, session: Any) -> str | None:
+        return next(
+            (key for key, each in self.sessions.items() if each is session),
+            None,
+        )
+
     async def create_session(
         self,
         session_id: str,

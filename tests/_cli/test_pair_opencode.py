@@ -16,12 +16,10 @@ import msgspec
 import pytest
 
 from marimo._cli.pair.client import PairError, PairInputError
-from marimo._cli.pair.connection import ConnectionStore, connection_identity
 from marimo._cli.pair.delivery import ProcessHandle
-from marimo._cli.pair.forwarder import ForwarderConfig, start_forwarder
+from marimo._cli.pair.forwarder import ForwarderConfig
 from marimo._cli.pair.harnesses import detect_target, harness_for
 from marimo._cli.pair.harnesses.opencode import OpenCodeHarness
-from tests._cli._pair_server import emit_agent_message, pair_test_server
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -34,7 +32,7 @@ pytestmark = pytest.mark.skipif(
 
 
 class OpenCodeServer:
-    """An authenticated transport double for the OpenCode 2.0 API."""
+    """An authenticated transport double for the OpenCode 2.x API."""
 
     def __init__(self) -> None:
         self.authorization = (
@@ -324,51 +322,3 @@ def test_delivery_errors_are_sanitized(tmp_path: Path) -> None:
             harness.open_inbox(target).send("private notebook content")
         assert "private notebook content" not in str(caught.value)
         assert "credential-must-not-appear" not in str(caught.value)
-
-
-def test_detached_forwarder_to_opencode(
-    tmp_path: Path,
-) -> None:
-    with (
-        opencode_server() as (state, url),
-        pair_test_server(tmp_path) as notebook,
-    ):
-        from marimo._cli.pair.client import resolve_host
-
-        env = native_env(tmp_path, state, url)
-        target = OpenCodeHarness().detect(env)
-        assert target is not None
-        identity = connection_identity(
-            notebook.notebook_id, target.kind, target.address
-        )
-        host = resolve_host(notebook.url)
-        store = ConnectionStore(tmp_path / "connections")
-        try:
-            start_forwarder(
-                ForwarderConfig(
-                    host.url,
-                    notebook.notebook_id,
-                    identity,
-                    host.token,
-                    target,
-                ),
-                store,
-            )
-            for sequence in (1, 2):
-                message = {
-                    "text": f"Notebook error {sequence}",
-                    "opaque": [sequence],
-                }
-                emit_agent_message(host, notebook.notebook_id, message)
-                received = state.messages.get(timeout=5)
-                assert received["delivery"] == "queue"
-                assert (
-                    json.loads(received["text"].split("\n", 1)[1]) == message
-                )
-            record = store.load(identity)
-            assert record is not None
-            assert record.harness_kind == "opencode"
-            assert "private-token" not in store.path(identity).read_text()
-            assert "private-password" not in store.path(identity).read_text()
-        finally:
-            store.stop(identity)

@@ -1,5 +1,5 @@
 # Copyright 2026 Marimo. All rights reserved.
-"""Shared state for host API routes."""
+"""Shared state for the host API's tools and events."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from marimo._core import protocol
 from marimo._core.operations import Mutations
-from marimo._server.host.notebook_api import ServerContext, served
+from marimo._server.host.api import ServerContext, served
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection
@@ -18,11 +18,9 @@ if TYPE_CHECKING:
 
 @dataclass
 class HostContext:
-    """Host API token, address, session bridge, retry receipts and handlers."""
+    """Session bridge, retry receipts, and typed host operation handlers."""
 
     bridge: SessionBridge
-    token: str
-    port: int
     mutations: Mutations = field(init=False)
     api: protocol.api.Api[ServerContext] = field(init=False)
 
