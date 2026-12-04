@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -380,11 +379,6 @@ class TestTracePropagationThroughRealApp:
         session_manager = get_mock_session_manager()
         app.state.session_manager = session_manager
 
-        if "mcp" in sys.modules or _has_mcp():
-            from marimo._mcp.setup import setup_mcp_server
-
-            setup_mcp_server(app, "tools")
-
         return app
 
     def test_mcp_request_produces_span_with_traceparent(self) -> None:
@@ -408,9 +402,10 @@ class TestTracePropagationThroughRealApp:
         ):
             app = self._create_real_app()
             client = TestClient(app, raise_server_exceptions=False)
-            client.get(
-                "/mcp/server",
+            client.post(
+                "/mcp",
                 headers={"traceparent": traceparent},
+                json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
             )
 
         mcp_spans = [s for s in exporter.spans if "/mcp" in (s.name or "")]
@@ -439,7 +434,10 @@ class TestTracePropagationThroughRealApp:
         ):
             app = self._create_real_app()
             client = TestClient(app, raise_server_exceptions=False)
-            client.get("/mcp/server")
+            client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            )
 
         mcp_spans = [s for s in exporter.spans if "/mcp" in (s.name or "")]
         assert len(mcp_spans) >= 1, (

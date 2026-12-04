@@ -379,6 +379,10 @@ class SessionManager:
     ) -> bool:
         return self._connection_key(session_id, file_key) in self._pending
 
+    def is_file_starting(self, file_key: MarimoFileKey) -> bool:
+        """Whether the editor's session for `file_key` is still starting."""
+        return (self.resolve_file_key(file_key) or file_key) in self._pending
+
     async def _create_session(
         self,
         session_id: SessionId,
@@ -551,6 +555,10 @@ class SessionManager:
             ),
             None,
         )
+
+    def get_session_id(self, session: Session) -> SessionId | None:
+        """The ID a session is kept under."""
+        return self._repository.get_session_id(session)
 
     def get_session_by_file_key(
         self, file_key: MarimoFileKey

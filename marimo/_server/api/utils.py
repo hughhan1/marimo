@@ -101,18 +101,13 @@ def enforce_consumer_capability(
     survives the global error handler, which rewrites Starlette 403s to 401s
     to prompt for authentication. A capability refusal is not an auth failure.
     """
-    from marimo._messaging.notification import ConsumerCapabilities
     from marimo._session.capabilities import consumer_can
     from marimo._utils.http import HTTPException
 
-    session = app_state.require_current_session()
-    consumer_id = ConsumerId(app_state.require_current_session_id())
-    consumer = session.room.get_consumer(consumer_id)
-    capabilities = (
-        session.room.get_capabilities(consumer)
-        if consumer is not None
-        else ConsumerCapabilities.VIEWER
-    )
+    tab = app_state.tab
+    if tab is None:
+        return
+    capabilities = tab_capabilities(app_state.require_current_session(), tab)
     if not consumer_can(
         capabilities, command if isinstance(command, type) else type(command)
     ):
@@ -120,6 +115,15 @@ def enforce_consumer_capability(
             status_code=403,
             detail="This connection is read-only for this action.",
         )
+
+
+def tab_capabilities(session: Session | None, tab: ConsumerId) -> Any:
+    """What a page tab may do in `session`, as a viewer unless it joined it."""
+    from marimo._messaging.notification import ConsumerCapabilities
+
+    if session is None or (consumer := session.room.get_consumer(tab)) is None:
+        return ConsumerCapabilities.VIEWER
+    return session.room.get_capabilities(consumer)
 
 
 async def dispatch_control_request(

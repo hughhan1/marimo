@@ -110,17 +110,15 @@ class AuthBackend(AuthenticationBackend):
         raise ValueError(f"Invalid session mode: {mode}")
 
 
-class WebSocketOriginMiddleware:
-    """Apply the server's origin policy to WebSocket handshakes."""
+class OriginPolicy:
+    """Which browser origins may open a socket or call a tool endpoint.
+
+    Non-browser clients send no Origin and are not restricted here.
+    """
 
     def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        allow_origins: tuple[str, ...] = (),
-        host: str | None = None,
+        self, allow_origins: tuple[str, ...] = (), host: str | None = None
     ) -> None:
-        self.app = app
         self.trusted_hosts = {"localhost", "127.0.0.1", "::1"}
         if host is not None:
             self.trusted_hosts.add(host.strip("[]").lower())
@@ -188,6 +186,40 @@ class WebSocketOriginMiddleware:
         except ValueError:
             return False
 
+    def allows(
+        self, origins: list[str], host: str, scheme: str, scope: Scope
+    ) -> bool:
+        """Whether a request with these Origin headers may proceed."""
+        if not origins:
+            return True
+        origin = self._parse_origin(origins[0]) if len(origins) == 1 else None
+        if origin is None:
+            return False
+        server_origin = self._parse_origin(f"{scheme}://{host}")
+        return (
+            (
+                origin == server_origin
+                and self._is_trusted_host(origin[1], scope)
+            )
+            or origin in self.allow_origins
+            or self.allow_all_origins
+        )
+
+
+class WebSocketOriginMiddleware:
+    """Apply the server's origin policy to WebSocket handshakes."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allow_origins: tuple[str, ...] = (),
+        host: str | None = None,
+        policy: OriginPolicy | None = None,
+    ) -> None:
+        self.app = app
+        self.policy = policy or OriginPolicy(allow_origins, host)
+
     async def __call__(
         self, scope: Scope, receive: Receive, send: Send
     ) -> None:
@@ -196,26 +228,16 @@ class WebSocketOriginMiddleware:
 
         websocket = WebSocket(scope, receive, send)
         origins = websocket.headers.getlist("origin")
-        # Non-browser clients may omit Origin.
-        if not origins:
-            return await self.app(scope, receive, send)
-
-        origin = self._parse_origin(origins[0]) if len(origins) == 1 else None
         scheme = "https" if scope["scheme"] == "wss" else "http"
-        server_origin = self._parse_origin(
-            f"{scheme}://{websocket.headers.get('host', '')}"
-        )
-        if origin is not None and (
-            (
-                origin == server_origin
-                and self._is_trusted_host(origin[1], scope)
-            )
-            or origin in self.allow_origins
-            or self.allow_all_origins
+        if self.policy.allows(
+            origins,
+            websocket.headers.get("host", ""),
+            scheme,
+            scope,
         ):
             return await self.app(scope, receive, send)
 
-        if origin is None:
+        if not origins:
             LOGGER.warning(
                 "Rejected WebSocket connection with an invalid Origin header."
             )
@@ -231,6 +253,15 @@ class WebSocketOriginMiddleware:
 
 
 class SkewProtectionMiddleware:
+    """Refuse a page built for another server, and a cross-site form.
+
+    The page embeds its server's token, and the editor sends it with every
+    request that changes state. A request with a different token comes from
+    a page that outlived the server it was loaded from. A request without
+    one, to a route a form could reach, may be a cross-site form, which
+    cannot read the page and so cannot send the token.
+    """
+
     HEADER_NAME: Final[str] = "Marimo-Server-Token"
 
     def __init__(self, app: ASGIApp) -> None:
@@ -244,25 +275,34 @@ class SkewProtectionMiddleware:
 
         request = Request(scope)
         state = AppState.from_app(request.app)
+        path = request.url.path.rstrip("/")
 
         # Only requests that change state need the token
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return await self.app(scope, receive, send)
         # Skip the login form submission. The login page is a server-rendered
         # plain HTML form and does not attach the server token header.
-        if request.url.path.rstrip("/").endswith("/auth/login"):
+        if path.endswith("/auth/login"):
             return await self.app(scope, receive, send)
         # If /api/kernel/execute, skip (agent-only endpoint)
-        if request.url.path.rstrip("/").endswith("/api/kernel/execute"):
+        if path.endswith("/api/kernel/execute"):
             return await self.app(scope, receive, send)
         # If ws, skip
         if request.url.path.startswith("/ws") or request.url.path.endswith(
             "/ws"
         ):
             return await self.app(scope, receive, send)
+        server_token = request.headers.get(self.HEADER_NAME)
+        # Programs call `/mcp` without a server token. A browser page that
+        # sends one must match this server on every MCP call, including
+        # `session_state` and events, so a stale tab cannot half-connect to a
+        # restarted server.
+        if path.endswith("/mcp") and server_token is None:
+            return await self.app(scope, receive, send)
+        if "/mcp/files/" in path:
+            return await self.app(scope, receive, send)
 
         expected = state.session_manager.skew_protection_token
-        server_token = request.headers.get(self.HEADER_NAME)
         if server_token is None:
             LOGGER.warning(
                 "Received request with no server token (skew protection token). "
