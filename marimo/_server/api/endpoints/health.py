@@ -12,6 +12,7 @@ from marimo import _loggers
 from marimo._dependencies.dependencies import DependencyManager
 from marimo._server.api.deps import AppState
 from marimo._server.router import APIRouter
+from marimo._types.ids import StableSessionId
 from marimo._utils.diagnostics import get_system_info
 from marimo._utils.health import (
     get_cgroup_cpu_percent,
@@ -25,8 +26,6 @@ from marimo._version import __version__
 
 if TYPE_CHECKING:
     from starlette.requests import Request
-
-    from marimo._types.ids import StableSessionId
 
 LOGGER = _loggers.marimo_logger()
 

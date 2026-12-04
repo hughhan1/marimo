@@ -34,7 +34,6 @@ from marimo._server.api.endpoints.storage import router as storage_router
 from marimo._server.api.endpoints.terminal import router as terminal_router
 from marimo._server.api.endpoints.ws_endpoint import router as ws_router
 from marimo._server.api.tools import MCPEndpoint
-from marimo._server.host.api import editor_routes
 from marimo._server.router import APIRouter
 
 if TYPE_CHECKING:
@@ -94,8 +93,6 @@ def build_routes(
         app_router.routes.append(
             Mount(f"{base_url}/mcp/files", endpoint.storage.app)
         )
-    # Register before the catch-all mount shared by health, ws, and assets.
-    app_router.routes.extend(editor_routes(base_url))
     app_router.include_router(health_router, name="health")
     app_router.include_router(ws_router, name="ws")
     app_router.include_router(assets_router, name="assets")

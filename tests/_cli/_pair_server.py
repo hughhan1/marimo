@@ -1,7 +1,6 @@
 # Copyright 2026 Marimo. All rights reserved.
 from __future__ import annotations
 
-import io
 import json
 import socket
 import subprocess
@@ -13,44 +12,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import msgspec
-import websockets.sync.client
-
-from marimo._cli.pair.client import execute
+from tests.mcp_request import (
+    SessionEvents,
+    connect_session,
+    tool_request,
+    tool_result,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
-
-    from websockets.sync.client import ClientConnection
-
-    from marimo._cli.pair.client import HostEndpoint
-
-
-def emit_agent_message(
-    host: HostEndpoint,
-    notebook_id: str,
-    message: object,
-    *,
-    to: str | None = None,
-) -> None:
-    request = urllib.request.Request(
-        f"{host.url}/notebooks/{notebook_id}/emit",
-        method="POST",
-        data=msgspec.json.encode(
-            {
-                "type": "marimo.agents.message.v1",
-                "data": {"message": message, "to": to},
-            }
-        ),
-        headers={
-            "Authorization": f"Bearer {host.token}",
-            "Content-Type": "application/json",
-            "Idempotency-Key": str(uuid.uuid4()),
-        },
-    )
-    with urllib.request.urlopen(request, timeout=5) as response:
-        assert response.status == 204
 
 
 @dataclass(frozen=True)
@@ -60,22 +31,9 @@ class PairTestServer:
     stable_session_id: str
     notebook_id: str
     _process: subprocess.Popen[bytes]
-    _websocket: ClientConnection
+    _session: SessionEvents
     _stderr_path: Path
     _token: str | None = None
-
-    def run_cell(self, code: str, *, session_id: str, token: str) -> str:
-        result = execute(
-            url=self.url,
-            session_id=session_id,
-            token=token,
-            code=code,
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-            stream=False,
-        )
-        assert result.success, (result.stdout, result.stderr, result.output)
-        return result.stdout
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -96,16 +54,17 @@ class PairTestServer:
                     "marimo server exited with code "
                     f"{self._process.returncode}:\n{_tail(self._stderr_path)}"
                 )
-            request = urllib.request.Request(
-                f"{self.url}/api/kernel/status",
-                headers={
-                    **self._headers,
-                    "Marimo-Session-Id": self.session_id,
-                },
+            request = tool_request(
+                self.url,
+                "kernel_status",
+                {"notebook_id": self.notebook_id},
+                headers=self._headers,
             )
             try:
                 with urllib.request.urlopen(request, timeout=1) as response:
-                    current = json.load(response)["state"]
+                    current = tool_result(response)["structuredContent"][
+                        "state"
+                    ]
                 if current == state:
                     return
             except (OSError, KeyError, ValueError):
@@ -117,13 +76,11 @@ class PairTestServer:
 
     def close(self) -> None:
         try:
-            request = urllib.request.Request(
-                f"{self.url}/api/kernel/restart_session",
-                method="POST",
-                data=b"{}",
+            request = tool_request(
+                self.url,
+                "kernel_restart_session",
                 headers={
                     **self._headers,
-                    "Content-Type": "application/json",
                     "Marimo-Session-Id": self.session_id,
                 },
             )
@@ -131,10 +88,7 @@ class PairTestServer:
                 pass
         except OSError:
             pass
-        try:
-            self._websocket.close()
-        except OSError:
-            pass
+        self._session.close()
         _stop_process(self._process)
 
 
@@ -183,7 +137,7 @@ def _wait_for_server(
 
 
 def _wait_for_kernel_ready(
-    websocket: ClientConnection,
+    session: SessionEvents,
     *,
     timeout: float = 10.0,
 ) -> str:
@@ -193,7 +147,7 @@ def _wait_for_kernel_ready(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("kernel did not become ready")
-        event = json.loads(websocket.recv(timeout=remaining))
+        event = json.loads(session.recv(timeout=remaining))
         if event["event"] == "notebook":
             notebook_id = event["data"]["notebook"]["id"]
         if event["event"] != "marimo":
@@ -221,8 +175,6 @@ def _start_server(
     stderr_path: Path,
     *,
     token: str | None,
-    base_url: str,
-    skew_protection: bool,
     attempts: int = 3,
 ) -> tuple[subprocess.Popen[bytes], str]:
     for attempt in range(attempts):
@@ -241,9 +193,6 @@ def _start_server(
                         if token
                         else ["--no-token"]
                     ),
-                    *([] if skew_protection else ["--no-skew-protection"]),
-                    "--base-url",
-                    base_url,
                     "--port",
                     str(port),
                 ],
@@ -251,7 +200,7 @@ def _start_server(
                 stderr=stderr_file,
                 cwd=notebook.parent,
             )
-        url = f"http://127.0.0.1:{port}{base_url}"
+        url = f"http://127.0.0.1:{port}"
         try:
             _wait_for_server(url, process, stderr_path, token=token)
         except RuntimeError:
@@ -265,39 +214,28 @@ def _start_server(
 
 @contextmanager
 def pair_test_server(
-    tmp_path: Path,
-    *,
-    token: str | None = None,
-    base_url: str = "",
-    skew_protection: bool = False,
+    tmp_path: Path, *, token: str | None = None
 ) -> Generator[PairTestServer, None, None]:
     notebook = tmp_path / "pair-integration.py"
     notebook.write_text("import marimo\napp = marimo.App()\n")
     stderr_path = tmp_path / "marimo-stderr.log"
 
-    process, url = _start_server(
-        notebook,
-        stderr_path,
-        token=token,
-        base_url=base_url,
-        skew_protection=skew_protection,
-    )
+    process, url = _start_server(notebook, stderr_path, token=token)
     try:
         session_id = f"pair_{uuid.uuid4().hex[:8]}"
-        websocket = websockets.sync.client.connect(
-            f"{url.replace('http://', 'ws://', 1)}/ws?session_id={session_id}",
-            open_timeout=5,
-            additional_headers={"Authorization": f"Bearer {token}"}
-            if token
-            else {},
+        session = connect_session(
+            url,
+            session_id,
+            headers={"Authorization": f"Bearer {token}"} if token else {},
         )
-        notebook_id = _wait_for_kernel_ready(websocket)
-        request = urllib.request.Request(
-            f"{url}/api/sessions",
+        notebook_id = _wait_for_kernel_ready(session)
+        request = tool_request(
+            url,
+            "sessions",
             headers={"Authorization": f"Bearer {token}"} if token else {},
         )
         with urllib.request.urlopen(request, timeout=5) as response:
-            sessions = json.load(response)
+            sessions = tool_result(response)["structuredContent"]
         assert sessions[session_id]["notebook_id"] == notebook_id
         stable_session_id = sessions[session_id]["session_id"]
         server = PairTestServer(
@@ -306,7 +244,7 @@ def pair_test_server(
             stable_session_id=stable_session_id,
             notebook_id=notebook_id,
             _process=process,
-            _websocket=websocket,
+            _session=session,
             _stderr_path=stderr_path,
             _token=token,
         )

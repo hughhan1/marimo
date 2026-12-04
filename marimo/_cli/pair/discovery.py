@@ -15,11 +15,11 @@ from marimo._cli.pair.client import (
     HostEndpoint,
     PairError,
     display_url,
-    iter_sse,
-    open_response,
+    host_endpoint,
+    iter_events,
+    open_events,
 )
 from marimo._core import protocol
-from marimo._server.host import HOST_API_PATH
 from marimo._server.host.record import discover_hosts
 
 if TYPE_CHECKING:
@@ -48,10 +48,7 @@ def list_running_notebooks(
     selected = (
         list(hosts)
         if hosts is not None
-        else [
-            HostEndpoint(record.url, record.token)
-            for record in discover_hosts()
-        ]
+        else [host_endpoint(record) for record in discover_hosts()]
     )
     listing = Listing([], [])
     if selected:
@@ -88,18 +85,18 @@ def _read_host(host: HostEndpoint) -> Listing:
 
 
 def _snapshot(host: HostEndpoint) -> Listing:
-    response = open_response(
-        method="GET",
-        url=host.url.rstrip("/") + "/events?kinds=project,notebook,runtime",
-        headers={"Authorization": f"Bearer {host.token}"},
-        body=None,
+    response = open_events(
+        url=host.url,
+        name="catalog",
+        arguments={"kinds": ["project", "notebook", "runtime"]},
+        token=host.token,
         read_timeout=_TIMEOUT,
     )
     projects: dict[protocol.ProjectId, protocol.Project] = {}
     notebooks: dict[protocol.NotebookId, protocol.Notebook] = {}
     runtimes: dict[protocol.NotebookId, protocol.Runtime] = {}
     try:
-        for event in iter_sse(_bounded_lines(response)):
+        for event in iter_events(_bounded_lines(response)):
             if event.name == "project":
                 project = msgspec.json.decode(
                     event.data, type=protocol.ProjectMessage
@@ -126,12 +123,11 @@ def _snapshot(host: HostEndpoint) -> Listing:
     finally:
         response.close()
 
-    url = host.url.rstrip("/").removesuffix(HOST_API_PATH)
     listing = Listing([], [])
     for project in projects.values():
         if project.status != "indexed":
             listing.warnings.append(
-                f"Project {project.name!r} on {url} is {project.status}; some notebooks may be missing."
+                f"Project {project.name!r} on {host.url} is {project.status}; some notebooks may be missing."
             )
     for notebook in notebooks.values():
         current_runtime = runtimes.get(notebook.id)
@@ -148,6 +144,12 @@ def _snapshot(host: HostEndpoint) -> Listing:
         ):
             path = str(Path(current_project.root) / path)
         listing.notebooks.append(
-            RunningNotebook(notebook.id, notebook.name, path, url, "running")
+            RunningNotebook(
+                notebook.id,
+                notebook.name,
+                path,
+                host.url,
+                "running",
+            )
         )
     return listing

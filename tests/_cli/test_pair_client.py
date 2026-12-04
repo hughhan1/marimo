@@ -21,6 +21,7 @@ from marimo._cli.pair.client import (
     SSEEvent,
     StaleNotebookError,
 )
+from tests.mcp_request import stream_frame
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -171,33 +172,140 @@ def test_event_pump_cancels_without_draining_a_full_queue() -> None:
     assert incoming.empty()
 
 
-def test_open_events_uses_host_headers_and_cursor(
+class FakeEventResponse(io.BytesIO):
+    """An `events/stream` response: a stream, or a refusal in JSON."""
+
+    def __init__(self, body: bytes, content_type: str) -> None:
+        super().__init__(body)
+        self.content_type = content_type
+
+    def getheader(self, name: str, default: str = "") -> str:
+        return self.content_type if name == "Content-Type" else default
+
+
+def test_open_events_subscribes_at_the_hosts_mcp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _patch_response(monkeypatch, io.BytesIO())
-    client.open_events(
-        url="http://localhost:2718/base/api/marimo/v1",
-        notebook="nb-one",
-        token="private",
-        identity="p1_one",
-        name="Codex",
-        cursor="cursor-1",
+    calls = _patch_response(
+        monkeypatch, FakeEventResponse(b"", "text/event-stream")
     )
-    assert calls == [
-        {
-            "method": "GET",
-            "url": "http://localhost:2718/base/api/marimo/v1/notebooks/nb-one/events?kinds=custom,attachment",
-            "headers": {
-                "Marimo-Attachment-Identity": "p1_one",
-                "Marimo-Attachment-Kind": "agent",
-                "Marimo-Attachment-Name": "Codex",
-                "Authorization": "Bearer private",
-                "Last-Event-ID": "cursor-1",
+    arguments = {"notebook_id": "nb-one", "cursor": "cursor-1"}
+    client.open_events(
+        url="http://localhost:2718/base",
+        name="notebook",
+        arguments=arguments,
+        token="private",
+    )
+    (call,) = calls
+    assert {**call, "body": json.loads(call["body"])} == {
+        "method": "POST",
+        "url": "http://localhost:2718/base/mcp",
+        "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "events/stream",
+            "Mcp-Name": "notebook",
+            "Authorization": "Bearer private",
+        },
+        "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "events/stream",
+            "params": {
+                "name": "notebook",
+                "arguments": arguments,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
             },
-            "body": None,
-            "read_timeout": 45,
-        }
+        },
+        "read_timeout": 45,
+    }
+
+
+def _refusal(problem: dict[str, object] | None) -> dict[str, object]:
+    """A JSON-RPC error refusing a subscription, carrying `problem`."""
+    if problem is None:
+        return {"code": -32602, "message": "Invalid arguments"}
+    return {"code": -32001, "message": "Refused", "data": {"problem": problem}}
+
+
+@pytest.mark.parametrize(
+    ("problem", "error", "message"),
+    [
+        (
+            {"type": "urn:marimo:problem:not-found", "detail": "no nb-one"},
+            StaleNotebookError,
+            "no nb-one",
+        ),
+        (
+            {"type": "urn:marimo:problem:invalid-request", "title": "Bad"},
+            PairError,
+            "Bad",
+        ),
+        (
+            {"type": "urn:marimo:problem:forbidden", "status": 403},
+            PairError,
+            "Authentication failed",
+        ),
+        (None, PairError, "Invalid arguments"),
+    ],
+)
+def test_a_refused_subscription_raises_its_problem(
+    monkeypatch: pytest.MonkeyPatch,
+    problem: dict[str, object] | None,
+    error: type[PairError],
+    message: str,
+) -> None:
+    body = {"jsonrpc": "2.0", "id": 1, "error": _refusal(problem)}
+    response = FakeEventResponse(json.dumps(body).encode(), "application/json")
+    _patch_response(monkeypatch, response)
+    with pytest.raises(error, match=message) as raised:
+        client.open_events(
+            url="http://localhost:2718",
+            name="notebook",
+            arguments={"notebook_id": "nb-one"},
+            token=None,
+        )
+    assert type(raised.value) is error
+
+
+def test_iter_events_reads_the_protocols_events() -> None:
+    frames = [
+        stream_frame("active", {"cursor": "0", "truncated": False}),
+        stream_frame(
+            "event",
+            {"data": {"event": "custom", "id": "c1", "data": {"custom": 1}}},
+        ),
+        stream_frame("heartbeat", {"cursor": "1"}),
+        stream_frame("event", {"data": {"event": "ready", "data": {}}}),
     ]
+    lines = b"".join(frames).splitlines(keepends=True)
+    assert list(client.iter_events(lines)) == [
+        SSEEvent("custom", '{"custom": 1}', "c1"),
+        SSEEvent("ready", "{}"),
+    ]
+
+
+def test_iter_events_raises_how_the_host_ended_the_stream() -> None:
+    problem = {
+        "type": "urn:marimo:problem:internal",
+        "title": "The host failed",
+    }
+    lines = [
+        *stream_frame(
+            "event", {"data": {"event": "ready", "data": {}}}
+        ).splitlines(keepends=True),
+        *stream_frame("terminated", {"error": _refusal(problem)}).splitlines(
+            keepends=True
+        ),
+    ]
+    events = client.iter_events(lines)
+    assert next(events).name == "ready"
+    with pytest.raises(PairError, match="The host failed"):
+        next(events)
 
 
 @pytest.mark.parametrize(
@@ -224,27 +332,45 @@ def test_open_response_rejects_invalid_url_without_exposing_it(
     )
 
 
+def _tool_reply(payload: object, *, streamed: bool = False) -> io.BytesIO:
+    """A `tools/call` response whose structured result is `payload`.
+
+    A streamed reply is how a long call answers: pings, then the result.
+    """
+    message = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [], "structuredContent": payload},
+        }
+    )
+    if streamed:
+        return FakeEventResponse(
+            f": ping\r\n\r\nevent: message\r\ndata: {message}\r\n\r\n".encode(),
+            "text/event-stream",
+        )
+    return FakeEventResponse(message.encode(), "application/json")
+
+
 def test_list_sessions_sends_request_and_parses_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    response = io.BytesIO(
-        json.dumps(
-            {
-                "session-1": {
-                    "session_id": "sess-stable-1",
-                    "filename": "analysis.py",
-                    "path": "/work/analysis.py",
-                    "notebook_id": "nb-analysis",
-                    "state": "idle",
-                },
-                "session-2": {
-                    "session_id": "sess-stable-2",
-                    "filename": None,
-                    "path": None,
-                    "notebook_id": None,
-                },
-            }
-        ).encode()
+    response = _tool_reply(
+        {
+            "session-1": {
+                "session_id": "sess-stable-1",
+                "filename": "analysis.py",
+                "path": "/work/analysis.py",
+                "notebook_id": "nb-analysis",
+                "state": "idle",
+            },
+            "session-2": {
+                "session_id": "sess-stable-2",
+                "filename": None,
+                "path": None,
+                "notebook_id": None,
+            },
+        }
     )
     calls = _patch_response(monkeypatch, response)
 
@@ -270,30 +396,52 @@ def test_list_sessions_sends_request_and_parses_response(
             "notebook_id": None,
         },
     }
-    assert calls == [
-        {
-            "method": "GET",
-            "url": (
-                "https://example.com/base/api/sessions"
-                "?access_token=query-token"
-            ),
-            "headers": {"Authorization": "Bearer secret-token"},
-            "body": None,
-        }
-    ]
+    [call] = calls
+    assert call["method"] == "POST"
+    assert call["url"] == (
+        "https://example.com/base/mcp?access_token=query-token"
+    )
+    assert call["headers"]["Authorization"] == "Bearer secret-token"
+    assert call["headers"]["Mcp-Name"] == "sessions"
+    sent = json.loads(call["body"])
+    assert sent["method"] == "tools/call"
+    assert sent["params"]["name"] == "sessions"
     assert response.closed
 
 
 def test_list_sessions_omits_authorization_without_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    response = io.BytesIO(b"{}")
+    response = _tool_reply({})
     calls = _patch_response(monkeypatch, response)
 
     assert client.list_sessions(url="http://localhost:2718", token=None) == {}
 
-    assert calls[0]["headers"] == {}
+    assert "Authorization" not in calls[0]["headers"]
     assert response.closed
+
+
+def test_list_sessions_reports_a_refused_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    problem = {"type": "x", "title": "Forbidden", "status": 403}
+    response = FakeEventResponse(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": json.dumps(problem)}],
+                },
+            }
+        ).encode(),
+        "application/json",
+    )
+    _patch_response(monkeypatch, response)
+
+    with pytest.raises(PairError, match=r"^Authentication failed\.$"):
+        client.list_sessions(url="http://localhost:2718", token=None)
 
 
 @pytest.mark.parametrize(
@@ -344,7 +492,7 @@ def test_list_sessions_rejects_malformed_response(
     monkeypatch: pytest.MonkeyPatch,
     payload: object,
 ) -> None:
-    response = io.BytesIO(json.dumps(payload).encode())
+    response = _tool_reply(payload)
     _patch_response(monkeypatch, response)
 
     with pytest.raises(PairError) as exc_info:
@@ -355,7 +503,7 @@ def test_list_sessions_rejects_malformed_response(
         )
 
     assert str(exc_info.value) == (
-        "Unexpected response from http://localhost:2718/api/sessions."
+        "Unexpected response from http://localhost:2718/mcp."
     )
     assert "password" not in str(exc_info.value)
     assert "secret" not in str(exc_info.value)
@@ -365,7 +513,7 @@ def test_list_sessions_rejects_malformed_response(
 def test_list_sessions_rejects_invalid_json(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    response = io.BytesIO(b"{")
+    response = FakeEventResponse(b"{", "application/json")
     _patch_response(monkeypatch, response)
 
     with pytest.raises(PairError) as exc_info:
@@ -374,7 +522,7 @@ def test_list_sessions_rejects_invalid_json(
         )
 
     assert str(exc_info.value) == (
-        "Unexpected response from http://localhost:2718/api/sessions."
+        "Unexpected response from http://localhost:2718/mcp."
     )
     assert "secret" not in str(exc_info.value)
     assert response.closed
@@ -383,16 +531,14 @@ def test_list_sessions_rejects_invalid_json(
 def test_list_sessions_rejects_server_without_stable_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    response = io.BytesIO(
-        json.dumps(
-            {
-                "session-1": {
-                    "filename": "analysis.py",
-                    "path": "/work/analysis.py",
-                    "notebook_id": "nb-analysis",
-                }
+    response = _tool_reply(
+        {
+            "session-1": {
+                "filename": "analysis.py",
+                "path": "/work/analysis.py",
+                "notebook_id": "nb-analysis",
             }
-        ).encode()
+        }
     )
     _patch_response(monkeypatch, response)
 
@@ -415,36 +561,13 @@ class FakeStatusResponse:
         self.closed = True
 
 
-def test_raise_for_status_maps_invalid_session_id() -> None:
-    response = FakeStatusResponse(
-        500, json.dumps({"detail": "Invalid session id: s_old"}).encode()
-    )
-
-    with pytest.raises(StaleNotebookError, match="Invalid session id"):
-        client._raise_for_status(response)
-
-    assert response.closed
-
-
-def test_raise_for_status_maps_invalid_stable_session_id() -> None:
+def test_raise_for_status_maps_an_unknown_notebook_to_stale() -> None:
     response = FakeStatusResponse(
         404,
-        json.dumps({"detail": "Invalid stable session id: sess-old"}).encode(),
+        json.dumps({"detail": "No notebook nb-old"}).encode(),
     )
 
-    with pytest.raises(StaleNotebookError, match="Invalid stable session id"):
-        client._raise_for_status(response)
-
-    assert response.closed
-
-
-def test_raise_for_status_maps_missing_legacy_header_to_upgrade() -> None:
-    response = FakeStatusResponse(
-        500,
-        json.dumps({"detail": "Missing Marimo-Session-Id header"}).encode(),
-    )
-
-    with pytest.raises(NotebookUnsupportedError):
+    with pytest.raises(StaleNotebookError, match="No notebook nb-old"):
         client._raise_for_status(response)
 
     assert response.closed
@@ -508,17 +631,17 @@ def test_resolve_host_skips_stale_and_malformed_records(
 ) -> None:
     _host_record(
         tmp_path / "a-stale.json",
-        url="http://127.0.0.1:2718/base/api/marimo/v1",
+        url="http://127.0.0.1:2718/base",
         started=1,
     )
     (tmp_path / "b-malformed.json").write_text("{}")
     _host_record(
         tmp_path / "c-live.json",
-        url="http://127.0.0.1:2718/base/api/marimo/v1",
+        url="http://127.0.0.1:2718/base",
     )
     result = client.resolve_host("http://localhost:2718/base/", root=tmp_path)
     assert result == client.HostEndpoint(
-        "http://127.0.0.1:2718/base/api/marimo/v1", "private-host-token"
+        "http://127.0.0.1:2718/base", "private-host-token"
     )
     assert "private-host-token" not in repr(result)
 
@@ -531,7 +654,7 @@ def test_resolve_host_rejects_unsafe_or_unmatched_records(
     tmp_path: Path, kind: str
 ) -> None:
     record = tmp_path / "record.json"
-    _host_record(record, url="http://127.0.0.1:2718/api/marimo/v1")
+    _host_record(record, url="http://127.0.0.1:2718")
     selected = "http://localhost:2718"
     if kind == "public":
         record.chmod(0o644)
@@ -570,114 +693,65 @@ def test_host_problem_types_map_to_cli_errors(
     assert response.closed
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_execute_uses_legacy_endpoint_and_streams_results(
+@pytest.mark.parametrize("streamed", [False, True])
+def test_execute_calls_the_kernel_execute_tool(
     monkeypatch: pytest.MonkeyPatch,
-    stream: bool,
+    streamed: bool,
 ) -> None:
-    response = io.BytesIO(
-        b'event: stdout\ndata: {"data":"hello\\n"}\n\n'
-        b'event: stderr\ndata: {"data":"warning\\n"}\n\n'
-        b'event: done\ndata: {"success":true,"output":{"mimetype":"text/plain","data":"42"}}\n\n'
+    response = _tool_reply(
+        {
+            "success": True,
+            "output": "42",
+            "output_mimetype": "text/plain",
+            "stdout": ["hello\n"],
+            "stderr": ["warning\n"],
+            "errors": [],
+        },
+        streamed=streamed,
     )
     calls = _patch_response(monkeypatch, response)
-    stdout, stderr = io.StringIO(), io.StringIO()
     result = client.execute(
         url="http://localhost:2718",
-        session_id="nb-one",
+        notebook_id="nb-one",
         token="private",
         code="42",
-        stdout=stdout,
-        stderr=stderr,
-        stream=stream,
     )
     assert result == client.ExecutionResult(
         True,
         {"mimetype": "text/plain", "data": "42"},
-        "" if stream else "hello\n",
-        "" if stream else "warning\n",
+        "hello\n",
+        "warning\n",
     )
-    assert (stdout.getvalue(), stderr.getvalue()) == (
-        ("hello\n42\n", "warning\n") if stream else ("", "")
-    )
-    assert calls == [
-        {
-            "method": "POST",
-            "url": "http://localhost:2718/api/kernel/execute",
-            "headers": {
-                "Content-Type": "application/json",
-                "Marimo-Client": "marimo-pair-execute",
-                "Marimo-Stable-Session-Id": "nb-one",
-                "Authorization": "Bearer private",
-            },
-            "body": b'{"code": "42"}',
-        }
-    ]
+    [call] = calls
+    assert call["url"] == "http://localhost:2718/mcp"
+    assert call["headers"]["Mcp-Name"] == "kernel_execute"
+    assert call["headers"]["Authorization"] == "Bearer private"
+    assert json.loads(call["body"])["params"]["arguments"] == {
+        "code": "42",
+        "notebook_id": "nb-one",
+    }
     assert response.closed
 
 
 @pytest.mark.parametrize(
-    "body",
+    "response",
     [
-        b"",
-        b'event: stdout\ndata: {"data":"partial"}\n\n',
-        b"event: done\ndata: invalid\n\n",
+        FakeEventResponse(b"", "application/json"),
+        FakeEventResponse(b": ping\r\n\r\n", "text/event-stream"),
+        FakeEventResponse(b"invalid", "application/json"),
     ],
 )
 def test_execution_without_confirmation_is_never_retried(
     monkeypatch: pytest.MonkeyPatch,
-    body: bytes,
+    response: FakeEventResponse,
 ) -> None:
-    response = io.BytesIO(body)
     calls = _patch_response(monkeypatch, response)
     with pytest.raises(PairError, match="before completion was confirmed"):
         client.execute(
             url="http://localhost:2718",
-            session_id="nb-one",
+            notebook_id="nb-one",
             token=None,
             code="42",
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-            stream=False,
         )
     assert len(calls) == 1
     assert response.closed
-
-
-@pytest.mark.parametrize(
-    "suffix", ["?key=value", "#fragment", "?key=value#fragment"]
-)
-def test_events_preserve_query_and_drop_fragment(monkeypatch, suffix):
-    calls = []
-    monkeypatch.setattr(
-        client, "open_response", lambda **kwargs: calls.append(kwargs)
-    )
-    client.open_events(
-        url="http://localhost:2718/base/api/marimo/v1" + suffix,
-        notebook="nb-one",
-        token="private",
-        identity="test",
-        name="Test",
-    )
-    from urllib.parse import parse_qs, urlsplit
-
-    endpoint = urlsplit(calls[0]["url"])
-    assert endpoint.path == "/base/api/marimo/v1/notebooks/nb-one/events"
-    assert endpoint.fragment == ""
-    assert parse_qs(endpoint.query) == {
-        **({"key": ["value"]} if "?" in suffix else {}),
-        "kinds": ["custom,attachment"],
-    }
-
-
-@pytest.mark.parametrize(
-    "path", ["/base/", "/base/api/marimo/v1", "/base/api/marimo/v1/"]
-)
-@pytest.mark.parametrize(
-    "suffix", ["", "?key=value", "#fragment", "?key=value#fragment"]
-)
-def test_host_api_url(path: str, suffix: str) -> None:
-    assert client.host_api_url("http://localhost:2718" + path + suffix) == (
-        "http://localhost:2718/base/api/marimo/v1"
-        + ("?key=value" if "?" in suffix else "")
-    )

@@ -19,6 +19,9 @@ minimumReleaseAge: 20160
 minimumReleaseAgeExclude:
   - "@joshwooding/vite-plugin-react-docgen-typescript@0.9.1"
   - effect@4.1.0
+  # Holon releases often, and each prototype step wants the newest one.
+  - holon-sh
+  - "@holon-sh/*"
   - "@marimo-team/*"
   - "@vitejs/plugin-react@6.1.0"
   - oxc-transform-react@0.145.0

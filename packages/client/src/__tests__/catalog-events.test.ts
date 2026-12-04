@@ -5,37 +5,16 @@ import { createCatalogReducer } from "../index.ts";
 import { notebooks, projects } from "./catalog-resources.ts";
 import {
   CatalogEvents,
-  type CatalogStreamEvent,
   type CatalogEventsOptions,
-  type Transport,
+  type CatalogKind,
+  type CatalogStreamEvent,
 } from "../index.ts";
-import * as Protocol from "../protocol.ts";
-import { fixtureEvents } from "./fixtures.ts";
+import { fixtureEvents, scripted } from "./fixtures.ts";
 
-const snapshot = fixtureEvents("events.sse", Protocol.CatalogStreamEvent);
+const snapshot = fixtureEvents("events.sse");
 const ready = snapshot.findIndex((event) => event.event === "ready");
 const record = snapshot.find((event) => event.event === "notebook")!.data
   .notebook;
-
-/** A transport whose last connection stays open until closed by the caller. */
-function scripted(...connections: (readonly unknown[])[]) {
-  const attempts: (string | null)[] = [];
-  const transport: Transport = async (
-    { cursor, signal },
-    { open, message },
-  ) => {
-    attempts.push(cursor);
-    open();
-    const events = connections.shift();
-    events?.forEach(message);
-    if (connections.length === 0 && !signal.aborted) {
-      await new Promise<void>((resolve) =>
-        signal.addEventListener("abort", () => resolve(), { once: true }),
-      );
-    }
-  };
-  return { transport, attempts };
-}
 
 afterEach(() => vi.useRealTimers());
 
@@ -114,10 +93,7 @@ describe("CatalogEvents", () => {
   });
 
   it("clears the cursor and caller state when a saved cursor cannot be resumed", async () => {
-    const replacement = fixtureEvents(
-      "events-reset.sse",
-      Protocol.CatalogStreamEvent,
-    );
+    const replacement = fixtureEvents("events-reset.sse");
     const { transport, attempts } = scripted(replacement);
     const events = new CatalogEvents(transport, { cursor: "old" });
     const reducer = createCatalogReducer({ notebooks });
@@ -159,20 +135,15 @@ describe("CatalogEvents", () => {
     >();
     expectTypeOf<CatalogEventsOptions>().not.toHaveProperty("runId");
     expectTypeOf<CatalogEventsOptions["kinds"]>().toEqualTypeOf<
-      | readonly Extract<
-          Protocol.CatalogStreamEventOutput["event"],
-          Protocol.ObjectKind
-        >[]
-      | undefined
+      readonly CatalogKind[] | undefined
     >();
     events.close();
   });
 
   it("delivers only catalog events by default", async () => {
-    const cell = fixtureEvents(
-      "notebook-events.sse",
-      Protocol.NotebookStreamEvent,
-    ).find((event) => event.event === "cell")!;
+    const cell = fixtureEvents("notebook-events.sse").find(
+      (event) => event.event === "cell",
+    )!;
     const { transport } = scripted([
       ...snapshot,
       { ...cell, id: "46" },

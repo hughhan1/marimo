@@ -1,8 +1,12 @@
 /* Copyright 2026 Marimo. All rights reserved. */
 
 import { parseProblem } from "../problem.ts";
-import { type ClientOptions, isType } from "../request.ts";
+import type { ClientOptions } from "../request.ts";
 import { type Frame, type Transport, StreamStopped } from "./frame.ts";
+
+function isType(contentType: string | null, expected: string): boolean {
+  return contentType?.split(";", 1)[0]?.trim().toLowerCase() === expected;
+}
 
 /** Hosts send a comment every fifteen seconds while nothing else happens. */
 const SILENCE_MS = 45_000;

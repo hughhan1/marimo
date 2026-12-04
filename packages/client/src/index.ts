@@ -2,7 +2,13 @@
 
 export type { Problem, UnknownProblem } from "./problem.ts";
 export { Client } from "./client.ts";
-export type { ClientOptions } from "./request.ts";
+export {
+  type CallTool,
+  type ClientOptions,
+  mcp,
+  mcpClient,
+  type ToolCall,
+} from "./request.ts";
 export {
   CatalogEvents,
   type CatalogEventsOptions,
@@ -12,8 +18,8 @@ export type { CatalogKind, NotebookKind } from "./kinds.ts";
 export {
   NotebookClient,
   type NotebookClientOptions,
-  type unstable_NotebookCall,
 } from "./notebook/client.ts";
+export type { ToolName } from "./tools.ts";
 export {
   NotebookEvents,
   type NotebookEventsOptions,
@@ -30,8 +36,9 @@ export {
   type Transport,
   type NotebookTransport,
   StreamStopped,
+  answered,
 } from "./transport/frame.ts";
-export { sse, type SseOptions, type StreamUrl } from "./transport/sse.ts";
+export { sse, type StreamUrl } from "./transport/sse.ts";
 
 export {
   createCatalogReducer,

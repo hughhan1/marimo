@@ -5,36 +5,71 @@ import type { CatalogKind } from "./kinds.ts";
 import { NotebookClient } from "./notebook/client.ts";
 import type * as Protocol from "./protocol.ts";
 import {
+  type ArgumentsOf,
   below,
+  type CallTool,
   type ClientOptions,
+  call,
+  mcp,
   type MutationOptions,
-  request,
-  resolve,
   type ResultOf,
-  type Target,
 } from "./request.ts";
+import { subscribe } from "./transport/mcp.ts";
 
-/** A client for a host's API, without a retained catalog. */
+/** What to read of the catalog, and from where. */
+interface ReadOptions {
+  /** The `id` of the last `ready` read, to read only what changed since. */
+  readonly cursor?: string;
+  readonly kinds?: readonly Protocol.ObjectKind[];
+  readonly signal?: AbortSignal;
+}
+
+/** A client for a host's API: its tools and events at `/mcp`. */
 export class Client {
-  readonly #target: Target<"">;
+  readonly #url: URL;
+  readonly #endpoint: URL;
+  readonly #options: ClientOptions;
+  readonly #send: CallTool;
 
   public constructor(url: string | URL, init: ClientOptions = {}) {
-    this.#target = { url: new URL(url), prefix: "", client: init };
+    this.#url = new URL(url);
+    this.#endpoint = below(this.#url, "/mcp");
+    this.#options = init;
+    this.#send = mcp(this.#endpoint, init);
   }
 
   /** The host API's base URL. Each read returns a copy. */
   public get url(): URL {
-    return new URL(this.#target.url);
+    return new URL(this.#url);
   }
 
   /** Follow the catalog with this client's options and an independent cursor. */
   public events<const K extends CatalogKind = CatalogKind>(
-    options: Omit<CatalogEventsOptions<K>, keyof ClientOptions> = {},
+    options: CatalogEventsOptions<K> = {},
   ): CatalogEvents<K> {
-    return new CatalogEvents<K>(below(this.#target.url, "/events"), {
-      ...this.#target.client,
-      ...options,
-    });
+    const args = options.kinds === undefined ? {} : { kinds: options.kinds };
+    return new CatalogEvents<K>(
+      subscribe(this.#endpoint, this.#options, "catalog", args),
+      options,
+    );
+  }
+
+  /**
+   * Read the catalog up to its `ready` without following it: its snapshot,
+   * or with `cursor` what changed since.
+   */
+  public read({ cursor, kinds, signal }: ReadOptions = {}): Promise<
+    ResultOf<"catalog.read">
+  > {
+    return call(
+      this.#send,
+      "catalog.read",
+      {
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(kinds === undefined ? {} : { kinds: [...kinds] }),
+      },
+      { signal },
+    );
   }
 
   /**
@@ -46,20 +81,16 @@ export class Client {
     notebook: Protocol.NotebookId | Pick<Protocol.NotebookOutput, "id">,
   ): NotebookClient {
     const id = typeof notebook === "string" ? notebook : notebook.id;
-    return new NotebookClient(
-      resolve(this.#target, "/notebooks/{notebook_id}", { notebook_id: id }),
-      this.#target.client,
+    return new NotebookClient(id, this.#send, (args) =>
+      subscribe(this.#endpoint, this.#options, "notebook", args),
     );
   }
 
   /** Create a notebook. Its record also arrives on the catalog stream. */
   public createNotebook(
-    notebook: Protocol.CreateNotebookRequest,
+    notebook: ArgumentsOf<"notebook.create">,
     options?: MutationOptions,
   ): Promise<ResultOf<"notebook.create">> {
-    return request(this.#target, "notebook.create", {
-      body: notebook,
-      options,
-    });
+    return call(this.#send, "notebook.create", notebook, options);
   }
 }

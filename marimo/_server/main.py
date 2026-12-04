@@ -31,7 +31,6 @@ from marimo._server.api.middleware import (
 from marimo._server.api.router import build_routes
 from marimo._server.api.tools import MCPEndpoint
 from marimo._server.errors import handle_error
-from marimo._server.host.middleware import HostApiMiddleware
 from marimo._server.lsp import LspServer
 from marimo._server.registry import MIDDLEWARE_REGISTRY
 from marimo._utils.http import (
@@ -73,8 +72,6 @@ def create_starlette_app(
     origin_policy = OriginPolicy(allow_origins or (), host)
     final_middlewares: list[Middleware] = [
         Middleware(WebSocketOriginMiddleware, policy=origin_policy),
-        # Handle host API requests before the editor's middleware.
-        Middleware(HostApiMiddleware, base_url=base_url),
     ]
 
     if allow_origins is None:

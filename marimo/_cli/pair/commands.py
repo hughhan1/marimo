@@ -246,7 +246,6 @@ def _resolve_cli_target(
     session_id: str | None,
     token: str | None,
     token_file: Path | None,
-    require_notebook: bool = False,
 ) -> ExecutionTarget:
     credential = (
         token if token is not None else load_token(token_file, os.environ)
@@ -256,7 +255,6 @@ def _resolve_cli_target(
         notebook_id=notebook_id,
         session_id=session_id,
         token=credential,
-        require_notebook=require_notebook,
     )
 
 
@@ -283,12 +281,6 @@ def _resolve_cli_target(
     metavar="PATH",
     help="Read Python from a UTF-8 file, or from stdin when PATH is '-'. Supply exactly one input option.",
 )
-@click.option(
-    "--stream",
-    "stream",
-    is_flag=True,
-    help="Write stdout and stderr as they arrive. Default: print one JSON result.",
-)
 @click.pass_context
 def execute(
     ctx: click.Context,
@@ -299,7 +291,6 @@ def execute(
     token: str | None,
     code: str | None,
     code_file: str | None,
-    stream: bool,
 ) -> None:
     _validate_target_options(url, notebook_id, session_id, token, token_file)
     if (code is None) == (code_file is None):
@@ -327,7 +318,6 @@ def execute(
         )
         url = target.url
         notebook_id = target.notebook_id
-        session_id = target.id if notebook_id is None else None
         try:
             ensure_connection(target, ConnectionStore(), automatic=True)
         except InboxConnectionError:
@@ -340,12 +330,9 @@ def execute(
             pass
         result = execute_code(
             url=target.url,
-            session_id=target.id,
+            notebook_id=target.notebook_id,
             token=target.token,
             code=code,
-            stdout=sys.stdout,
-            stderr=sys.stderr,
-            stream=stream,
         )
     except PairError as error:
         error_text, next_text = _failure_guidance(
@@ -359,35 +346,20 @@ def execute(
             next_text,
             notebook_id=notebook_id,
             session_id=session_id if notebook_id is None else None,
-            stream=stream,
         )
         ctx.exit(2)
     except KeyboardInterrupt:
         click.echo("Interrupted.", err=True)
         ctx.exit(1)
 
-    target_id = notebook_id or session_id
-    assert target_id is not None
     next_text = None
     if not result.success:
         next_text = _kernel_next(
             result.stderr,
-            url=display_url(url),
-            notebook_id=target_id,
+            url=display_url(target.url),
+            notebook_id=target.notebook_id,
             selector=selector,
         )
-
-    if stream:
-        if not result.success:
-            if next_text:
-                _emit_failure(
-                    "Execution failed.",
-                    next_text,
-                    notebook_id=notebook_id,
-                    stream=True,
-                )
-            ctx.exit(1)
-        return
 
     payload: dict[str, object] = {
         "success": result.success,
@@ -395,9 +367,7 @@ def execute(
         "output": result.output,
         "stdout": result.stdout,
         "stderr": result.stderr,
-        ("session" if notebook_id is None else "notebook"): {
-            "id": session_id if notebook_id is None else notebook_id
-        },
+        "notebook": {"id": target.notebook_id},
     }
     if next_text:
         payload["next"] = next_text
@@ -576,17 +546,8 @@ def _emit_failure(
     next_text: str | None,
     *,
     notebook_id: str | None,
-    stream: bool,
     session_id: str | None = None,
 ) -> None:
-    if stream:
-        click.echo(f"error: {error_text}", err=True)
-        if next_text:
-            first, *rest = next_text.splitlines()
-            click.echo(f"  next: {first}", err=True)
-            for line in rest:
-                click.echo(f"  {line}", err=True)
-        return
     payload: dict[str, object] = {
         "success": False,
         "error": error_text,
@@ -843,7 +804,6 @@ def connect(
             notebook_id=notebook_id,
             token=token,
             token_file=token_file,
-            require_notebook=True,
         )
         assert selected.notebook_id is not None
         connection = ensure_connection(
