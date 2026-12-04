@@ -34,6 +34,7 @@ from tests._server.api.endpoints.ws_helpers import (
     receive_until,
 )
 from tests._server.host.drive import socket_snapshot
+from tests._server.mcp_client import call_tool
 from tests._server.mocks import (
     await_host_startup,
     get_session_manager,
@@ -164,7 +165,6 @@ def test_breakpoints_follow_the_server_session(
     response = client.post(
         "/api/home/shutdown_session",
         headers=headers(session_id),
-        json={"sessionId": session_id},
     )
     assert response.status_code == 200, response.text
     with client.websocket_connect(_create_ws_url(session_id)) as websocket:
@@ -230,39 +230,40 @@ def test_edited_document_survives_resume(client: TestClient) -> None:
         # Replace the notebook's cells through the host.
         session = get_session(client, SessionId("123"))
         assert session is not None
-        response = client.post(
-            f"/api/marimo/v1/notebooks/{notebook_id}/edits",
-            headers={**headers("123"), "Idempotency-Key": "edit-1"},
-            json={
-                "changes": [
-                    *(
-                        {
-                            "kind": "delete_cell",
-                            "id": cell_id,
-                            "base_etag": "*",
-                        }
-                        for cell_id in session.document.cell_ids
-                    ),
+        response = call_tool(
+            client,
+            "notebook.edit",
+            headers=headers("123"),
+            idempotency_key="edit-1",
+            notebook_id=notebook_id,
+            changes=[
+                *(
                     {
-                        "kind": "create_cell",
-                        "cell": {
-                            "id": "2",
-                            "code": "slider = mo.ui.slider(0, 100)",
-                            "name": "cell_0",
-                        },
+                        "kind": "delete_cell",
+                        "id": cell_id,
+                        "base_etag": "*",
+                    }
+                    for cell_id in session.document.cell_ids
+                ),
+                {
+                    "kind": "create_cell",
+                    "cell": {
+                        "id": "2",
+                        "code": "slider = mo.ui.slider(0, 100)",
+                        "name": "cell_0",
                     },
-                    {
-                        "kind": "create_cell",
-                        "cell": {
-                            "id": "1",
-                            "code": "import marimo as mo",
-                            "name": "cell_1",
-                        },
+                },
+                {
+                    "kind": "create_cell",
+                    "cell": {
+                        "id": "1",
+                        "code": "import marimo as mo",
+                        "name": "cell_1",
                     },
-                ]
-            },
+                },
+            ],
         )
-        assert response.status_code == 200, response.text
+        assert response.ok, response.problem
 
     # Check the session still exists after closing the websocket
     assert get_session(client, "123")

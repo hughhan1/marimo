@@ -49,7 +49,7 @@ def _tool_call(url: str) -> tuple[str, dict[str, str]] | None:
         return name, {"notebook_id": pair.group(1)}
     ai_models = _AI_MODELS.fullmatch(path)
     if ai_models:
-        return "ai_models", {"provider": unquote(ai_models.group(1))}
+        return "ai_models", {"providerName": unquote(ai_models.group(1))}
     name = re.sub(r"\W+", "_", path.removeprefix("/api/")).strip("_")
     return (name, {}) if name in TOOLS else None
 

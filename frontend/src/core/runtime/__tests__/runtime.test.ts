@@ -184,15 +184,15 @@ describe("RuntimeManager", () => {
     });
   });
 
-  describe("getNotebookURL", () => {
-    it("addresses the notebook below the host API without the auth token", () => {
+  describe("getMcpURL", () => {
+    it("addresses the /mcp endpoint without the auth token", () => {
       const runtime = new RuntimeManager({
         url: "https://sandbox.example.com/base",
         authToken: "my-secret-token",
       });
-      const url = runtime.getNotebookURL("n/1");
+      const url = runtime.getMcpURL();
 
-      expect(url.pathname).toBe("/base/api/marimo/v1/notebooks/n%2F1");
+      expect(url.pathname).toBe("/base/mcp");
       expect(url.toString()).not.toContain("my-secret-token");
     });
   });

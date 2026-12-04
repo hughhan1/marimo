@@ -61,7 +61,7 @@ def test_version(client: TestClient) -> None:
 
     response = client.get("/api/version", headers=token_header())
     assert response.status_code == 200, response.text
-    assert response.text == __version__
+    assert response.json() == {"text": __version__}
 
 
 def test_sessions_requires_auth(client: TestClient) -> None:

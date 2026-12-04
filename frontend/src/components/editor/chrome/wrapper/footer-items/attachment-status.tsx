@@ -17,8 +17,7 @@ import {
 } from "@/core/notebook";
 import { agentToast } from "@/components/editor/agent-toast";
 import { pairConfigAtom } from "@/core/config/pair";
-import { stableSessionIdAtom } from "@/core/kernel/session";
-import { API } from "@/core/network/api";
+import { callMarimo, inNotebook } from "@/core/network/holon";
 import { useTimeAgo } from "@/hooks/useFormatting";
 import { FooterItem } from "../footer-item";
 
@@ -164,7 +163,6 @@ function AttachmentStatusItem({
   attachment: Attachment;
   hasDuplicateName: boolean;
 }) {
-  const stableSessionId = useAtomValue(stableSessionIdAtom);
   const [state, setState] = useState<"idle" | "confirming" | "disconnecting">(
     "idle",
   );
@@ -180,14 +178,15 @@ function AttachmentStatusItem({
       : `Disconnect ${label}`;
 
   const disconnect = async () => {
-    if (disconnecting || !stableSessionId) {
+    if (disconnecting) {
       return;
     }
     setState("disconnecting");
     try {
-      await API.post(
-        `/pair/notebooks/${encodeURIComponent(stableSessionId)}/attachments/detach`,
-        { attachment_id: attachment.id },
+      await callMarimo((tools) =>
+        tools.pair_notebooks_attachments_detach(
+          inNotebook({ attachment_id: attachment.id }),
+        ),
       );
     } catch {
       agentToast({ variant: "danger", title: `Could not disconnect ${label}` });
@@ -223,7 +222,7 @@ function AttachmentStatusItem({
             size="xs"
             variant={confirming ? "destructive" : "outline"}
             className="gap-1.5 shadow-none"
-            disabled={disconnecting || !stableSessionId}
+            disabled={disconnecting}
             onClick={confirming ? disconnect : () => setState("confirming")}
             aria-label={disconnectLabel}
             title={disconnectLabel}

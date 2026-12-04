@@ -142,6 +142,11 @@ class Session(Protocol):
     room: Room
 
     @property
+    def instantiated(self) -> bool:
+        """Whether the notebook was instantiated, so its cells have run or may."""
+        ...
+
+    @property
     def stable_id(self) -> StableSessionId:
         """Opaque, server-generated identity for this session instance.
 

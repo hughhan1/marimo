@@ -16,18 +16,43 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { toast } from "@/components/ui/use-toast";
 import type { Attachment } from "@/core/notebook/attachments";
 import { pairConfigAtom } from "@/core/config/pair";
-import {
-  type StableSessionId,
-  stableSessionIdAtom,
-} from "@/core/kernel/session";
-import { API } from "@/core/network/api";
 import { connectionAtom } from "@/core/network/connection";
 import { ConnectionState } from "@/core/session/types";
 import { Deferred } from "@/utils/Deferred";
 import { AttachmentStatus } from "../footer-items/attachment-status";
 
 vi.mock("@/components/ui/use-toast", () => ({ toast: vi.fn() }));
-vi.mock("@/core/network/api", () => ({ API: { post: vi.fn() } }));
+const API = vi.hoisted(() => ({ post: vi.fn() }));
+vi.mock("@/core/network/holon", () => {
+  function mockTools() {
+    return {
+      pair_notebooks_attachments_detach: ({
+        notebook_id,
+        attachment_id,
+      }: {
+        notebook_id: string;
+        attachment_id: string;
+      }) =>
+        API.post(
+          `/pair/notebooks/${encodeURIComponent(notebook_id)}/attachments/detach`,
+          {
+            attachment_id,
+          },
+        ),
+    };
+  }
+  return {
+    callMarimo: async <T,>(
+      call: (tools: ReturnType<typeof mockTools>) => Promise<T>,
+    ) => {
+      return call(mockTools());
+    },
+    inNotebook: <A extends object>(args: A) => ({
+      ...args,
+      notebook_id: "nb-test",
+    }),
+  };
+});
 
 const attachmentsAtom = atom<Attachment[]>([]);
 vi.mock("@/core/session/active-notebook", async (importOriginal) => ({
@@ -49,7 +74,6 @@ function renderStatus(attachments: Attachment[] = [AGENT], preview = true) {
   store.set(connectionAtom, { state: ConnectionState.OPEN });
   store.set(pairConfigAtom, { ...PAIR_CONFIG, hostEnabled: preview });
   store.set(attachmentsAtom, attachments);
-  store.set(stableSessionIdAtom, "stable/test" as StableSessionId);
   return {
     store,
     ...render(
@@ -289,7 +313,7 @@ describe("AttachmentStatus", () => {
     );
     await waitFor(() =>
       expect(API.post).toHaveBeenCalledWith(
-        "/pair/notebooks/stable%2Ftest/attachments/detach",
+        "/pair/notebooks/nb-test/attachments/detach",
         { attachment_id: "a1" },
       ),
     );
@@ -317,7 +341,7 @@ describe("AttachmentStatus", () => {
       screen.getByRole("button", { name: "Cancel disconnect Pi" }),
     ).toBeDisabled();
     fireEvent.click(button);
-    expect(API.post).toHaveBeenCalledOnce();
+    await waitFor(() => expect(API.post).toHaveBeenCalledOnce());
     await act(async () => deferred.resolve(""));
   });
 
@@ -354,14 +378,6 @@ describe("AttachmentStatus", () => {
     expect(
       screen.queryByRole("button", { name: "Confirm disconnect Pi" }),
     ).not.toBeInTheDocument();
-  });
-
-  it("disables disconnect without a stable session ID", () => {
-    const { store } = renderStatus();
-    act(() => store.set(stableSessionIdAtom, null));
-    expect(
-      screen.getByRole("button", { name: "Disconnect Pi" }),
-    ).toBeDisabled();
   });
 
   it("removes detached agents when the list is replaced", () => {

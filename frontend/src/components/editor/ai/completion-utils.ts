@@ -11,6 +11,7 @@ import type { DataUIPart, FileUIPart, UIMessage } from "ai";
 import { getAIContextRegistry } from "@/core/ai/context/context";
 import type { ContextLocatorId } from "@/core/ai/context/registry";
 import { getCodes } from "@/core/codemirror/copilot/getCodes";
+import { activeNotebookIdAtom } from "@/core/session/active-notebook";
 import type { AiCompletionRequest } from "@/core/network/types";
 import { store } from "@/core/state/jotai";
 import { Logger } from "@/utils/Logger";
@@ -40,8 +41,10 @@ export function getAICompletionBody({
     Logger.debug("Included context", contextString);
   }
 
+  const notebookId = store.get(activeNotebookIdAtom);
   return {
     includeOtherCode,
+    ...(notebookId ? { notebookId } : {}),
     context: {
       plainText: contextString,
       schema: [],
@@ -180,9 +183,11 @@ export async function getAICompletionBodyWithAttachments({
 }): Promise<AICompletionBodyWithAttachments> {
   const { plainText, attachments } = await resolveContextAttachments(input);
 
+  const notebookId = store.get(activeNotebookIdAtom);
   return {
     body: {
       includeOtherCode: getCodes(""),
+      ...(notebookId ? { notebookId } : {}),
       context: {
         plainText,
         schema: [],

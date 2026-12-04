@@ -16,7 +16,7 @@ import { copyToClipboard } from "@/utils/copy";
 import { Events } from "@/utils/events";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useRuntimeManager } from "@/core/runtime/config";
-import { API } from "@/core/network/api";
+import { callMarimo } from "@/core/network/holon";
 import { pairConfigAtom } from "@/core/config/pair";
 import { stableSessionIdAtom } from "@/core/kernel/session";
 import {
@@ -34,12 +34,7 @@ function useAuthToken(): string | null {
   const [token, setToken] = useState<string | null>(null);
   const runtimeManager = useRuntimeManager();
   useEffect(() => {
-    fetch(runtimeManager.formatHttpURL({ path: "auth/token" }).href, {
-      headers: API.headers(),
-    })
-      .then((res) =>
-        res.ok ? (res.json() as Promise<{ token: string | null }>) : null,
-      )
+    callMarimo((tools) => tools.auth_token({}))
       .then((data) => setToken(data?.token ?? null))
       .catch(() => setToken(null));
   }, [runtimeManager]);
@@ -69,9 +64,7 @@ export const PairWithAgentModal: React.FC<{
       return;
     }
     let cancelled = false;
-    API.get<Record<string, { session_id: string; notebook_id: string | null }>>(
-      "/sessions",
-    )
+    callMarimo((tools) => tools.sessions({}))
       .then((sessions) => {
         if (!cancelled) {
           const session = Object.values(sessions).find(

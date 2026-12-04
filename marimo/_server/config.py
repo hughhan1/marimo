@@ -32,8 +32,6 @@ class StarletteServerStateInit:
     enable_auth: bool
     startup_tip: CliTip | None = None
     mcp_url: str | None = None
-    mcp_server_enabled: bool = False
-    skew_protection: bool = False
 
     def apply(self, state: State) -> None:
         for field, value in self.__dict__.items():

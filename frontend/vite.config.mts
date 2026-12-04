@@ -220,6 +220,16 @@ export default defineConfig({
       "/api": {
         target: TARGET,
         changeOrigin: true,
+        headers: {
+          origin: TARGET,
+        },
+      },
+      "/mcp": {
+        target: TARGET,
+        changeOrigin: true,
+        headers: {
+          origin: TARGET,
+        },
       },
       "/auth": {
         target: TARGET,

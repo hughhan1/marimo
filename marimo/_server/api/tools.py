@@ -319,7 +319,27 @@ def assistant_tools(
     return {tool.name: tool for tool in tools}
 
 
-_EDITOR_MODULES: Final[tuple[str, ...]] = ()
+_EDITOR_MODULES: Final = (
+    "ai",
+    "cache",
+    "config",
+    "datasources",
+    "documentation",
+    "editing",
+    "execution",
+    "export",
+    "file_explorer",
+    "files",
+    "health",
+    "home",
+    "login",
+    "lsp",
+    "packages",
+    "pair",
+    "secrets",
+    "sql",
+    "storage",
+)
 
 
 @cache
@@ -327,97 +347,14 @@ def load_editor_tools() -> None:
     """Import every editor endpoint module so its `@tool` decorators register."""
     for module in _EDITOR_MODULES:
         importlib.import_module(f"marimo._server.api.endpoints.{module}")
-    if "kernel_execute" not in TOOLS:
-        from starlette.authentication import requires
-        from starlette.exceptions import HTTPException
-
-        from marimo._ai._tools.types import CodeExecutionResult
-        from marimo._server.api.utils import get_code_mode_credentials
-        from marimo._server.models.models import ExecuteScratchpadRequest
-        from marimo._server.scratchpad import run_scratchpad_code
-
-        @requires("edit")
-        async def _kernel_execute(
-            *,
-            request: Request,
-            body: ExecuteScratchpadRequest,
-        ) -> CodeExecutionResult:
-            """Run Python synchronously in the live notebook kernel's scratchpad (supports `marimo._code_mode`). Omit `notebook_id` when a single notebook is open."""
-            app_state = AppState(request)
-            session = app_state.get_current_session()
-            if session is None:
-                sessions = list(app_state.session_manager.sessions.values())
-                if len(sessions) == 1:
-                    session = sessions[0]
-                elif not sessions:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="No running notebook session. Open a notebook in the browser first.",
-                    )
-                else:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Multiple notebooks are open; pass notebook_id (from catalog.read or get_active_notebooks).",
-                    )
-            server_url, auth_token = get_code_mode_credentials(
-                app_state, request
-            )
-            return await run_scratchpad_code(
-                session,
-                request,
-                code=body.code,
-                server_url=server_url,
-                auth_token=auth_token,
-            )
-
-        TOOLS["kernel_execute"] = Tool(
-            _kernel_execute,
-            ExecuteScratchpadRequest,
-            CodeExecutionResult,
-            _doc(_kernel_execute),
-            notebook="optional",
-            model_visible=True,
-        )
-    if "sessions" not in TOOLS:
-        from starlette.authentication import requires
-
-        from marimo._server.api.endpoints.health import SessionInfo
-
-        @requires("edit")
-        async def _list_sessions(
-            *, request: Request
-        ) -> dict[str, SessionInfo]:
-            """List active session IDs and their notebook paths."""
-            state = AppState(request)
-            return {
-                session_id: SessionInfo(
-                    session_id=session.stable_id,
-                    notebook_id=(
-                        notebook.id
-                        if (notebook := state.notebook_for_session(session))
-                        is not None
-                        else None
-                    ),
-                    filename=session.app_file_manager.filename,
-                    path=session.app_file_manager.path,
-                )
-                for session_id, session in state.session_manager.sessions.items()
-            }
-
-        TOOLS["sessions"] = Tool(
-            _list_sessions,
-            None,
-            dict[str, SessionInfo],
-            _doc(_list_sessions),
-        )
 
 
 @cache
 def contract() -> list[dict[str, Any]]:
     """The tool definitions.
 
-    The editor's own tools are for its page; the Host Protocol's,
-    `kernel_execute`, and the assistant's are for models too.
+    The editor's own tools are for its page; the Host Protocol's and the
+    assistant's are for models too.
     """
     load_editor_tools()
     return sorted(

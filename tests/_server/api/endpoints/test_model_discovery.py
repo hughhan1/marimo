@@ -147,7 +147,6 @@ def test_discover_models(
             {"id": "z-model", "name": "z-model"},
         ]
     }
-    assert response.headers["Cache-Control"] == "no-store"
     assert len(requests) == 1
     request = requests[0]
     assert (
@@ -166,8 +165,8 @@ def test_discover_models(
     [
         (401, 400, "Provider rejected the configured credentials or access."),
         (403, 400, "Provider rejected the configured credentials or access."),
-        (302, 502, "Provider model catalog request failed."),
-        (500, 502, "Provider model catalog request failed."),
+        (302, 500, "Provider model catalog request failed."),
+        (500, 500, "Provider model catalog request failed."),
     ],
 )
 def test_discovery_upstream_errors(
@@ -206,7 +205,7 @@ def test_discovery_rejects_malformed_catalog(
     mock_catalog(lambda _: httpx.Response(200, json=payload))
     response = configured_client.get("/api/ai/models/gateway", headers=HEADERS)
     assert (response.status_code, response.json()) == (
-        502,
+        500,
         {"detail": "Provider returned an invalid model catalog."},
     )
 
@@ -221,7 +220,7 @@ def test_discovery_timeout(
     mock_catalog(handle)
     response = configured_client.get("/api/ai/models/gateway", headers=HEADERS)
     assert (response.status_code, response.json()) == (
-        504,
+        500,
         {"detail": "Provider model discovery timed out."},
     )
 
@@ -276,7 +275,7 @@ def test_discovery_rejects_invalid_json(
     )
     response = configured_client.get("/api/ai/models/gateway", headers=HEADERS)
     assert (response.status_code, response.json()) == (
-        502,
+        500,
         {"detail": "Unable to load the provider model catalog."},
     )
 

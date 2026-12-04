@@ -35,7 +35,6 @@ export function useNotebookReplica(options: Options): NotebookReplica {
   const replica = useMemo(() => createNotebookReplica(store), [store]);
   const url = useEvent(options.url);
   const headers = useEvent(options.headers);
-  const notebookUrl = useEvent(options.notebookUrl);
   const waitUntilReady = useEvent(options.waitUntilReady);
   const checkHealth = useEvent(options.checkHealth);
   const onExecution = useEvent(options.onExecution);
@@ -49,7 +48,6 @@ export function useNotebookReplica(options: Options): NotebookReplica {
         transportType,
         url,
         headers,
-        notebookUrl,
         waitUntilReady,
         checkHealth,
       }),
@@ -59,7 +57,6 @@ export function useNotebookReplica(options: Options): NotebookReplica {
       transportType,
       url,
       headers,
-      notebookUrl,
       waitUntilReady,
       checkHealth,
     ],

@@ -18,10 +18,18 @@ vi.mock("../../wasm/utils", () => ({ isWasm: () => wasm.enabled }));
 vi.mock("../../wasm/bridge", () => ({
   PyodideBridge: { INSTANCE: { createNotebookBackend: wasm.create } },
 }));
+const calledTool = vi.hoisted(() => vi.fn());
+vi.mock("../../network/holon", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../network/holon")>()),
+  getMarimo: async () => ({
+    callTool: calledTool,
+  }),
+}));
 
 afterEach(() => {
   wasm.enabled = false;
   wasm.create.mockReset();
+  calledTool.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -31,8 +39,6 @@ const options = {
   transportType: "websocket" as const,
   url: () => "ws://localhost/ws",
   headers: () => ({}),
-  notebookUrl: (id: string) =>
-    new URL(`http://localhost/api/marimo/v1/notebooks/${id}`),
   waitUntilReady: async () => undefined,
   checkHealth: async () => true,
 };
@@ -88,38 +94,33 @@ describe("createEditorBackend", () => {
     events.close();
   });
 
-  it("edits a reported notebook on its host with the session's headers", async () => {
-    const fetch = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit) =>
-        new Response(
-          JSON.stringify({ type: "conflict", title: "Conflict", status: 409 }),
-          {
-            status: 409,
-            headers: { "Content-Type": "application/problem+json" },
-          },
-        ),
-    );
-    vi.stubGlobal("fetch", fetch);
-    const backend = createEditorBackend({
-      ...options,
-      headers: () => ({
-        Authorization: "Bearer editor-token",
-        "Marimo-Server-Token": "server-token",
-      }),
+  it("edits a reported notebook through the shared MCP client", async () => {
+    const problem = {
+      type: "urn:marimo:problem:conflict",
+      title: "Conflict",
+      status: 409,
+    };
+    calledTool.mockResolvedValue({
+      resultType: "complete",
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify(problem) }],
     });
+    const backend = createEditorBackend(options);
     const result = await backend
       .notebook("n1")
       .edit([], { idempotencyKey: "edit-1" });
-    expect(result).toMatchObject({ ok: false, status: 409 });
-    const [[input, init]] = fetch.mock.calls;
-    expect(String(input)).toBe(
-      "http://localhost/api/marimo/v1/notebooks/n1/edits",
+    expect(result).toMatchObject({ ok: false, problem });
+    expect(calledTool).toHaveBeenCalledWith(
+      {
+        name: "notebook.edit",
+        arguments: {
+          notebook_id: "n1",
+          idempotency_key: "edit-1",
+          changes: [],
+        },
+      },
+      { signal: undefined },
     );
-    const headers = new Headers(init?.headers);
-    expect(init?.method).toBe("POST");
-    expect(headers.get("Authorization")).toBe("Bearer editor-token");
-    expect(headers.get("Marimo-Server-Token")).toBe("server-token");
-    expect(headers.get("Idempotency-Key")).toBe("edit-1");
   });
 
   it("does not edit a static notebook", async () => {
@@ -128,7 +129,7 @@ describe("createEditorBackend", () => {
     const result = await createEditorBackend({ ...options, static: true })
       .notebook("n1")
       .edit([], { idempotencyKey: "edit-1" });
-    expect(result).toMatchObject({ ok: false, status: 501 });
+    expect(result).toMatchObject({ ok: false, problem: { status: 501 } });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -144,7 +145,6 @@ describe("createEditorBackend", () => {
 
     const attempt = { cursor: null, signal: new AbortController().signal };
     const handlers = { open: vi.fn(), message: vi.fn() };
-    await backend.transport(attempt, handlers);
     await backend.transport(attempt, handlers);
     expect(wasm.create).toHaveBeenCalledOnce();
     expect(transport).toHaveBeenCalledWith(attempt, handlers);

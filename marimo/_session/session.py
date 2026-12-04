@@ -532,6 +532,11 @@ class SessionImpl(Session):
         if self._notebook_sandbox is not None:
             self._notebook_sandbox.close()
 
+    @property
+    def instantiated(self) -> bool:
+        """Whether the notebook was instantiated."""
+        return self._instantiated
+
     def instantiate(
         self,
         request: InstantiateNotebookRequest,

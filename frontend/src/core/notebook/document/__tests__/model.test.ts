@@ -17,7 +17,6 @@ const C1 = cellId("c1");
 function response(confirmed: Document): ResultOf<"notebook.edit"> {
   return {
     ok: true,
-    status: 200,
     data: { document: confirmed.revision, cells: {} },
   };
 }

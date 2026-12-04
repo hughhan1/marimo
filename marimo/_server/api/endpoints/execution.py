@@ -1,30 +1,29 @@
 # Copyright 2026 Marimo. All rights reserved.
 from __future__ import annotations
 
-import asyncio
-import json
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from starlette.authentication import requires
-from starlette.responses import JSONResponse, StreamingResponse
 
 from marimo import _loggers
+from marimo._ai._tools.types import CodeExecutionResult
 from marimo._messaging.input import InputReply
 from marimo._runtime.commands import (
     DebugCellCommand,
+    ExecuteScratchpadCommand,
     HTTPRequest,
+    SetBreakpointsCommand,
     UpdateUIElementCommand,
 )
 from marimo._server.api.deps import AppState
+from marimo._server.api.tools import tool
 from marimo._server.api.utils import (
     dispatch_control_request,
     enforce_consumer_capability,
     get_code_mode_credentials,
-    parse_request,
 )
 from marimo._server.models.models import (
-    BaseResponse,
     DebugCellRequest,
     ExecuteScratchpadRequest,
     InvokeFunctionRequest,
@@ -34,8 +33,6 @@ from marimo._server.models.models import (
     SetBreakpointsRequest,
     SuccessResponse,
 )
-from marimo._server.router import APIRouter
-from marimo._server.sse import format_sse_event, wait_for_http_disconnect
 from marimo._server.uvicorn_utils import close_uvicorn
 from marimo._session.consumer_policy import (
     TakeoverDecision,
@@ -46,77 +43,23 @@ from marimo._session.requests import (
     UpdateUIElementValuesRequest,
 )
 from marimo._session.types import KernelState
-from marimo._types.ids import ConsumerId
-from marimo._utils.asyncio_utils import cancel_and_wait
 from marimo._utils.http import HTTPException
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from starlette.requests import Request
 
 LOGGER = _loggers.marimo_logger()
 
-# Router for execution endpoints
-router = APIRouter()
 
-_LEGACY_PAIR_WARNING = """\
-================================================================
-MARIMO PAIR WARNING — execute-code.sh IS DEPRECATED
-
-The marimo-pair tools now ship with the marimo CLI. Continue
-working in this notebook with `marimo pair execute`.
-Run `marimo pair execute --help` for usage.
-
-Let this execution finish. The warning does not require a retry.
-
-If your marimo-pair skill told you to use `execute-code.sh`,
-tell the user their skill is out of date. Give them the command
-that matches how they installed it.
-
-  Installed with npx skills
-    npx skills upgrade marimo-team/marimo-pair
-
-  Installed as a Claude Code plugin
-    claude plugin update marimo-pair@marimo-pair
-
-  Installed from the Codex plugin marketplace
-    codex plugin marketplace upgrade marimo-pair
-
-If you're unsure which command applies, ask the user to open
-https://marimo.io/pair, pick their agent, and follow "Update".
-================================================================
-"""
-
-
-@router.post("/set_ui_element_value")
+@tool("kernel_set_ui_element_value", notebook="required")
 @requires("read")
 async def set_ui_element_values(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/UpdateUIElementValuesRequest"
-    responses:
-        200:
-            description: Set UI element values
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
+    body: UpdateUIElementValuesRequest,
+) -> SuccessResponse:
+    """Set UI elements' values, which runs the cells that read them."""
     app_state = AppState(request)
-    body = await parse_request(request, cls=UpdateUIElementValuesRequest)
     command = UpdateUIElementCommand(
         object_ids=body.object_ids,
         values=body.values,
@@ -125,95 +68,58 @@ async def set_ui_element_values(
     )
     enforce_consumer_capability(app_state, command)
     app_state.require_current_session().put_control_request(
-        command,
-        from_consumer_id=ConsumerId(app_state.require_current_session_id()),
+        command, from_consumer_id=app_state.tab
     )
 
     return SuccessResponse()
 
 
-@router.post("/set_model_value")
+@tool("kernel_set_model_value", notebook="required")
 @requires("read")
 async def set_model_values(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/ModelRequest"
-    responses:
-        200:
-            description: Set model value
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
-    return await dispatch_control_request(request, ModelRequest)
+    body: ModelRequest,
+) -> SuccessResponse:
+    """Send a model message to the kernel's widget."""
+    return await dispatch_control_request(request, body)
 
 
-@router.post("/function_call")
+@tool("kernel_instantiate", notebook="required")
+@requires("edit")
+async def instantiate(
+    *,
+    request: Request,
+    body: InstantiateNotebookRequest,
+) -> SuccessResponse:
+    """Start the notebook with its UI elements' initial values."""
+    app_state = AppState(request)
+    app_state.require_current_session().instantiate(
+        body,
+        http_request=HTTPRequest.from_request(request),
+    )
+
+    return SuccessResponse()
+
+
+@tool("kernel_function_call", notebook="required")
 @requires("read")
 async def function_call(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/InvokeFunctionRequest"
-    responses:
-        200:
-            description: Invoke an RPC
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
-    return await dispatch_control_request(request, InvokeFunctionRequest)
+    body: InvokeFunctionRequest,
+) -> SuccessResponse:
+    """Call a function a UI element registered with the kernel."""
+    return await dispatch_control_request(request, body)
 
 
-@router.get("/status")
+@tool("kernel_status", notebook="required")
 @requires("edit")
 async def kernel_status(
     *,
     request: Request,
 ) -> KernelStatusResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    responses:
-        200:
-            description: Report whether the kernel is currently executing.
-                `running` means at least one cell is queued or running;
-                `idle` means the kernel is alive but not executing; `stopped`
-                means the kernel process is not running.
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/KernelStatusResponse"
-    """
+    """Report whether the kernel is stopped, idle or running cells."""
     app_state = AppState(request)
     session = app_state.require_current_session()
 
@@ -230,214 +136,84 @@ async def kernel_status(
     return KernelStatusResponse(state="running" if is_running else "idle")
 
 
-@router.post("/execute", include_in_schema=False)
+@tool("kernel_execute", notebook="optional", model_visible=True)
 @requires("edit")
 async def execute_code(
     *,
     request: Request,
-) -> StreamingResponse:
-    """
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/ExecuteScratchpadRequest"
-    responses:
-        200:
-            description: Execute code in the kernel, streaming results as SSE.
-            content:
-                text/event-stream:
-                    schema:
-                        type: string
-    """
-    from marimo._runtime.commands import ExecuteScratchpadCommand
-    from marimo._server.scratchpad import (
-        ScratchCellListener,
-        build_done_event,
-        build_scratchpad_request,
-        snapshot_for_scratchpad,
-    )
+    body: ExecuteScratchpadRequest,
+) -> CodeExecutionResult:
+    """Run Python synchronously in the live notebook kernel's scratchpad (supports `marimo._code_mode`). Omit `notebook_id` when a single notebook is open."""
+    from marimo._server.scratchpad import run_scratchpad_code
 
     app_state = AppState(request)
-    body = await parse_request(request, cls=ExecuteScratchpadRequest)
-    session = app_state.require_current_session_with_stable_id(
-        allow_notebook_id=True
+    session = app_state.get_current_session()
+    if session is None:
+        sessions = list(app_state.session_manager.sessions.values())
+        if len(sessions) == 1:
+            session = sessions[0]
+        elif not sessions:
+            raise HTTPException(
+                status_code=409,
+                detail="No running notebook session. Open a notebook in the browser first.",
+            )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Multiple notebooks are open; pass notebook_id (from catalog.read or get_active_notebooks).",
+            )
+    server_url, auth_token = get_code_mode_credentials(app_state, request)
+    return await run_scratchpad_code(
+        session,
+        request,
+        code=body.code,
+        server_url=server_url,
+        auth_token=auth_token,
+        timeout=None,
     )
 
-    # Register cells into the graph without executing them so that
-    # code_mode's run_cell can resolve dependencies. The kernel
-    # no-ops if already instantiated.
-    session.instantiate(
-        InstantiateNotebookRequest(object_ids=[], values=[], auto_run=False),
-        http_request=HTTPRequest.from_request(request),
-    )
 
-    async def sse_generator() -> AsyncGenerator[str, None]:
-        interrupt_sent = False
-
-        def interrupt_once() -> None:
-            # The disconnect watcher and the response cancellation can
-            # both observe one client disconnect. The kernel must get
-            # one interrupt. Both callers run on the event-loop thread,
-            # so a plain flag is enough.
-            nonlocal interrupt_sent
-            if interrupt_sent:
-                return
-            interrupt_sent = True
-            session.try_interrupt()
-
-        async def watch_disconnect() -> None:
-            await wait_for_http_disconnect(request)
-            interrupt_once()
-
-        disconnect_task = asyncio.create_task(watch_disconnect())
-        # Correlation ID: tags both the scratchpad command and the
-        # listener so we wait for *our* completion and ignore
-        # `CompletedRun` events from other commands on this session
-        # (e.g. the `session.instantiate` call above, or concurrent
-        # browser activity).
-        run_id = str(uuid4())
-        try:
-            listener = ScratchCellListener(run_id=run_id)
-            # Ensure we take a lock on the scratchpad before scoping the
-            # listener. See #10035.
-            async with session.scratchpad_lock:
-                with session.scoped(listener):
-                    server_url, auth_token = get_code_mode_credentials(
-                        app_state, request
-                    )
-                    http_req = build_scratchpad_request(
-                        session,
-                        request,
-                        server_url=server_url,
-                        auth_token=auth_token,
-                    )
-                    notebook_cells, cell_outputs = snapshot_for_scratchpad(
-                        session
-                    )
-                    session.put_control_request(
-                        ExecuteScratchpadCommand(
-                            code=body.code,
-                            request=http_req,
-                            notebook_cells=notebook_cells,
-                            cell_outputs=cell_outputs,
-                            run_id=run_id,
-                        ),
-                        from_consumer_id=None,
-                    )
-                    if (
-                        "Marimo-Client" not in request.headers
-                        and app_state.get_current_session_id() is not None
-                        and request.headers.get("user-agent", "").startswith(
-                            "curl/"
-                        )
-                    ):
-                        yield format_sse_event(
-                            json.dumps({"data": _LEGACY_PAIR_WARNING}),
-                            event="stderr",
-                        )
-                    async for event in listener.stream():
-                        yield event
-
-                yield build_done_event(session, listener)
-        except asyncio.CancelledError:
-            # On ASGI spec < 2.4 (uvicorn), Starlette cancels this
-            # generator when the client disconnects. On spec >= 2.4 it
-            # does not, and only the watcher fires. Interrupt here too
-            # so both server kinds stop the kernel.
-            interrupt_once()
-            raise
-        finally:
-            await cancel_and_wait(disconnect_task)
-
-    return StreamingResponse(sse_generator(), media_type="text/event-stream")
-
-
-@router.post("/scratchpad/run")
+@tool("kernel_scratchpad_run", notebook="required")
 @requires("edit")
 async def run_scratchpad(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/ExecuteScratchpadRequest"
-    responses:
-        200:
-            description: Run the scratchpad
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
-    return await dispatch_control_request(request, ExecuteScratchpadRequest)
+    body: ExecuteScratchpadRequest,
+) -> SuccessResponse:
+    """Run code in the scratchpad, outside the notebook's cells."""
+    return await dispatch_control_request(
+        request,
+        ExecuteScratchpadCommand(
+            code=body.code, request=HTTPRequest.from_request(request)
+        ),
+    )
 
 
-@router.post("/pdb/pm")
+@tool("kernel_pdb_pm", notebook="required")
 @requires("edit")
 async def run_post_mortem(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/DebugCellRequest"
-    responses:
-        200:
-            description: Open the debugger for a failed cell.
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
-    return await dispatch_control_request(request, DebugCellRequest)
+    body: DebugCellRequest,
+) -> SuccessResponse:
+    """Start a post-mortem debugger on a cell's last error."""
+    return await dispatch_control_request(
+        request,
+        DebugCellCommand(
+            cell_id=body.cell_id, request=HTTPRequest.from_request(request)
+        ),
+    )
 
 
-@router.post("/pdb/reply")
+@tool("kernel_pdb_reply", notebook="required")
 @requires("edit")
-async def reply_pdb(*, request: Request) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/PdbInputReplyRequest"
-    responses:
-        200:
-            description: Accepted the command for the pending debugger prompt.
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-        409:
-            description: This debugger prompt is no longer pending.
-    """
+async def reply_pdb(
+    *,
+    request: Request,
+    body: PdbInputReplyRequest,
+) -> SuccessResponse:
+    """Deliver a command to the pending post-mortem debugger prompt."""
     state = AppState(request)
-    body = await parse_request(request, cls=PdbInputReplyRequest)
     enforce_consumer_capability(state, DebugCellCommand)
     session = state.require_current_session()
     prompt = session.session_view.pending_pdb_input
@@ -453,88 +229,46 @@ async def reply_pdb(*, request: Request) -> BaseResponse:
     return SuccessResponse()
 
 
-@router.post("/pdb/breakpoints")
+@tool("kernel_pdb_breakpoints", notebook="required")
 @requires("edit")
 async def set_breakpoints(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    requestBody:
-        content:
-            application/json:
-                schema:
-                    $ref: "#/components/schemas/SetBreakpointsRequest"
-    responses:
-        200:
-            description: Set the live debugger's breakpoints for the session.
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
-    return await dispatch_control_request(request, SetBreakpointsRequest)
+    body: SetBreakpointsRequest,
+) -> SuccessResponse:
+    """Set the debugger's breakpoints in a cell."""
+    return await dispatch_control_request(
+        request,
+        SetBreakpointsCommand(
+            breakpoints=body.breakpoints,
+            request=HTTPRequest.from_request(request),
+        ),
+    )
 
 
-@router.post("/restart_session")
+@tool("kernel_restart_session", notebook="required")
 @requires("edit")
 async def restart_session(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    responses:
-        200:
-            description: Restart the current session without affecting other sessions.
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
+) -> SuccessResponse:
+    """Close the session so the client's reload starts a fresh kernel."""
     app_state = AppState(request)
     session_manager = app_state.session_manager
 
     # This just closes the session, and the frontend will
     # do a full reload, which will restart the session.
-    session_id = app_state.require_current_session_id()
-    app_state.require_current_session()
-    session_manager.close_session(session_id)
+    session_manager.close_session(app_state.require_current_session_id())
     return SuccessResponse()
 
 
-@router.post("/shutdown")
+@tool("kernel_shutdown", notebook="optional")
 @requires("edit")
 async def shutdown(
     *,
     request: Request,
-) -> BaseResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: false
-    responses:
-        200:
-            description: Shutdown the kernel
-            content:
-                application/json:
-                    schema:
-                        $ref: "#/components/schemas/SuccessResponse"
-    """
+) -> SuccessResponse:
+    """Shut down the session, and the server when it was the last one."""
     LOGGER.debug("Received shutdown request")
     app_state = AppState(request)
     session_manager = app_state.session_manager
@@ -565,65 +299,29 @@ async def shutdown(
     return SuccessResponse()
 
 
-@router.post("/takeover")
+@tool("kernel_takeover", notebook="required")
 @requires("edit")
 async def takeover_endpoint(
     *,
     request: Request,
-) -> JSONResponse:
-    """
-    parameters:
-        - in: header
-          name: Marimo-Session-Id
-          schema:
-            type: string
-          required: true
-    responses:
-        200:
-            description: Successfully closed existing sessions
-            content:
-                application/json:
-                    schema:
-                        type: object
-                        properties:
-                            status:
-                                type: string
-    """
+) -> SuccessResponse:
+    """Make the calling client the notebook's editor."""
     app_state = AppState(request)
-
-    session_id = app_state.get_current_session_id()
-    if session_id is None:
-        LOGGER.error("Missing Marimo-Session-Id header")
-        return JSONResponse(
-            status_code=400,
-            content={"error": "Cannot take over session."},
-        )
-    caller_id = ConsumerId(session_id)
-
-    session = app_state.get_current_session()
-    if not session:
-        LOGGER.error("No current session found")
-        return JSONResponse(
-            status_code=400,
-            content={"error": "Cannot take over session."},
+    tab = app_state.tab
+    session = app_state.require_current_session()
+    caller = None if tab is None else session.room.get_consumer(tab)
+    if caller is None:
+        raise HTTPException(
+            status_code=400, detail="Cannot take over session."
         )
 
-    caller = session.room.get_consumer(caller_id)
-    if not caller:
-        LOGGER.error("No consumer found for caller ID %s", caller_id)
-        return JSONResponse(
-            status_code=400,
-            content={"error": "Cannot take over session."},
-        )
-
-    takeover_decision = can_take_over_editing(session, caller_id)
+    takeover_decision = can_take_over_editing(session, caller.consumer_id)
     if takeover_decision != TakeoverDecision.ALLOW:
-        LOGGER.debug("Takeover denied by policy for consumer %s", caller_id)
-        return JSONResponse(
-            status_code=403,
-            content={"error": "Not allowed to take over session."},
+        LOGGER.debug("Takeover denied by policy for consumer %s", tab)
+        raise HTTPException(
+            status_code=403, detail="Not allowed to take over session."
         )
 
     session.room.promote_consumer_to_main(caller)
 
-    return JSONResponse(status_code=200, content={"status": "ok"})
+    return SuccessResponse()

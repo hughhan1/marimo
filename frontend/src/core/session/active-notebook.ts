@@ -42,3 +42,9 @@ export const confirmedDocumentAtom = atom((get) => {
   const replica = get(activeNotebookReplicaAtom);
   return replica === null ? null : get(replica.shownDocumentAtom);
 });
+
+/** The connected notebook's id, or null while none is. */
+export const activeNotebookIdAtom = atom((get) => {
+  const replica = get(activeNotebookReplicaAtom);
+  return replica === null ? null : (get(replica.notebookAtom)?.id ?? null);
+});
